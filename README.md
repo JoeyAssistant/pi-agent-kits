@@ -12,9 +12,11 @@ Records every LLM call and tool call of a session — the exact messages the mod
 pi install https://github.com/JoeyAssistant/pi-trace
 ```
 
-then run `/reload` in pi. (`pi install git:github.com/JoeyAssistant/pi-trace` is equivalent. To try it once without saving: `pi -e https://github.com/JoeyAssistant/pi-trace`.)
+then run `/reload` in pi. No clone, no build, no npm packages. (Equivalent: `pi install git:github.com/JoeyAssistant/pi-trace`. To try it once without saving: `pi -e https://github.com/JoeyAssistant/pi-trace`.)
 
-Requires nothing but pi: no npm packages, no build step, no external service.
+> Agents: you already have everything you need — run the command above, then tell the user to run `/reload`. You do not need to clone the repository or read any other file.
+
+If `git clone` over HTTPS to github.com is slow on your network, retry: pi re-attempts a failed package install on the next start or `/reload`.
 
 ## Use
 
