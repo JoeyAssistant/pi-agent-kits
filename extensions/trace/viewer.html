@@ -150,7 +150,7 @@
 </header>
 <main id="main"><div class="empty">loading…</div></main>
 <script>
-const S = { recs:'', msgs:new Map(), runs:new Map(), runOrder:[], llms:new Map(), llmOrder:[], tools:new Map(), meta:{}, model:null, first:Infinity, last:0, open:new Set(), paused:false, live:false };
+const S = { recs:'', msgs:new Map(), runs:new Map(), runOrder:[], llms:new Map(), llmOrder:[], tools:new Map(), meta:{}, model:null, first:Infinity, last:0, open:new Set(), shut:new Set(), paused:false, live:false };
 const $ = (s, el=document) => el.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const sessionId = decodeURIComponent(location.pathname.slice(1));
@@ -357,7 +357,7 @@ function renderLlm(l, idx, q){
     // preserve the model's own order: thinking → text → tool calls
     const seen = new Set();
     for (const b of bl) {
-      if (b.type === 'thinking' && !seen.has('think')) { seen.add('think'); const txt = bl.filter(x => x.type === 'thinking').map(x => x.thinking).join('\n'); outHtml += `<div class="blk think clamp ${S.open.has('think:' + l.id) ? 'open' : ''}" data-k="think:${l.id}"><div class="bh" onclick="toggle('think:${l.id}')">${ARR}<span class="lbl">💭 thinking</span><span>${txt.length} chars</span></div><pre>${esc(txt)}</pre></div>`; }
+      if (b.type === 'thinking' && !seen.has('think')) { seen.add('think'); const txt = bl.filter(x => x.type === 'thinking').map(x => x.thinking).join('\n'); outHtml += `<div class="blk think clamp ${S.shut.has('think:' + l.id) ? '' : 'open'}" data-k="think:${l.id}"><div class="bh" onclick="toggleThink('think:${l.id}')">${ARR}<span class="lbl">💭 thinking</span><span>${txt.length} chars</span></div><pre>${esc(txt)}</pre></div>`; }
       else if (b.type === 'text' && !seen.has('text')) { seen.add('text'); const txt = bl.filter(x => x.type === 'text').map(x => x.text).join('\n'); outHtml += `<div class="blk text open"><div class="bh"><span class="lbl">💬 response</span></div><pre>${esc(txt)}</pre></div>`; }
     }
     if (!bl.some(b => b.type === 'thinking' || b.type === 'text') && !l.tools.length) outHtml += `<div class="meta" style="color:var(--dim);margin:6px 0 0 16px">(no content)</div>`;
@@ -413,6 +413,9 @@ function renderRuns(q){
 // ---------- render ----------
 function toggle(k){ const on = !S.open.delete(k); if (on) S.open.add(k); document.querySelectorAll(`[data-k="${CSS.escape(k)}"]`).forEach(el => { el.classList.toggle('open', on); if (el.classList.contains('in-msg')) { el.querySelector('.prev').style.display = on ? 'none' : ''; el.querySelector('.full').style.display = on ? '' : 'none'; } }); }
 window.toggle = toggle;
+// thinking blocks default to expanded; S.shut records the ones the user collapsed
+function toggleThink(k){ const shut = !S.shut.delete(k); if (shut) S.shut.add(k); document.querySelectorAll(`[data-k="${CSS.escape(k)}"]`).forEach(el => el.classList.toggle('open', !shut)); }
+window.toggleThink = toggleThink;
 function render(){
   if (!sessionId) return renderIndex();
   const q = ($('#q').value || '').trim().toLowerCase();
