@@ -13,7 +13,7 @@
     "@earendil-works/pi-ai": "*"
   },
   "pi": {
-    "extensions": ["./extensions/bg/index.ts", "./extensions/trace/index.ts"],
+    "extensions": ["./extensions/bg/index.ts", "./extensions/trace/index.ts", "./extensions/session-title/index.ts"],
     "prompts": ["./prompts/*.md"]
   }
 }

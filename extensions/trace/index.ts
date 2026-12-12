@@ -150,6 +150,7 @@ async function listSessions(): Promise<any[]> {
       try {
         const r = JSON.parse(line);
         if (r.t === "session") { name = r.name; cwd = r.cwd; model = r.model ?? model; }
+        if (r.t === "name") name = r.name;
         if (r.t === "model") model = r.model;
         if (r.t === "run") { runs++; if (!prompt && r.prompt) prompt = r.prompt; }
       } catch {}
@@ -308,6 +309,9 @@ export default function (pi: ExtensionAPI) {
   });
 
   pi.on("model_select", (_e, ctx) => write({ t: "model", model: modelStr(ctx) }));
+
+  // /name, /title, or an extension calling setSessionName(): keep the viewer header and session list in sync
+  pi.on("session_info_changed", (e) => write({ t: "name", name: e.name ?? null }));
 
   pi.registerCommand("trace", {
     description: "Trace viewer: /trace = open current session, /trace show = print viewer URL, /trace off|on = stop/resume recording, /trace stop = stop the viewer server",
