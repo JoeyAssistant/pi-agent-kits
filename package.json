@@ -1,0 +1,19 @@
+{
+  "name": "pi-agent-kits",
+  "version": "0.1.0",
+  "description": "Personal pi coding agent kit: background commands (bg), session trace viewer (/trace), and prompt templates.",
+  "license": "MIT",
+  "keywords": ["pi-package"],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/JoeyAssistant/pi-agent-kits"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*",
+    "@earendil-works/pi-ai": "*"
+  },
+  "pi": {
+    "extensions": ["./extensions/bg/index.ts", "./extensions/trace/index.ts"],
+    "prompts": ["./prompts/*.md"]
+  }
+}
