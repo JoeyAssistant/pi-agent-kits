@@ -39,7 +39,7 @@ Binding the rule to the tool keeps them in sync: no rule without the tool, no to
 - Output is capped at 8 KB in the notification; the full log is at `~/.pi/bg/<id>.log`.
 - Finished tasks stay queryable via `status` for 10 minutes.
 - Tasks survive pi exit but their result is no longer reported; read the log file.
-- Env: `PI_TRACE=0` disables trace recording. See `docs/trace-README.md` for all trace options.
+- Env: `PI_TRACE=0` disables trace recording. See `extensions/trace/README.md` for all trace options.
 
 ## Layout
 
@@ -49,9 +49,8 @@ pi-agent-kits/
 ├── APPEND_SYSTEM.md
 ├── extensions/
 │   ├── bg/index.ts
-│   └── trace/{index.ts,viewer.html}
-├── prompts/cn.md
-└── docs/                 # trace docs (merged from the former pi-trace repo)
+│   └── trace/             # index.ts, viewer.html, README.md, screenshot.png
+└── prompts/cn.md
 ```
 
 `extensions/trace` was merged in with `git subtree`, so `git log -- extensions/trace` still reaches the original pi-trace commits.
