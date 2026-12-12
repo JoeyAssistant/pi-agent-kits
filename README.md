@@ -22,6 +22,7 @@ ln -sf /path/to/pi-agent-kits/APPEND_SYSTEM.md ~/.pi/agent/APPEND_SYSTEM.md
 |---|---|---|
 | `extensions/bg/` | `bg` tool | Run long shell commands in the background. Returns at once with a task id; when the command finishes, the result is injected into the session and the agent is woken to report it. `action: start / status / kill`. |
 | `extensions/trace/` | `/trace` command | Local viewer for every LLM call, tool call, timing and token usage of a session. `/trace` opens the current session; `/trace show` prints the URL; `/trace off/on` toggles recording; `/trace stop` stops the server. |
+| `extensions/session-title/` | auto, `/title` | Names the session automatically after its 6th user turn, from the conversation so far, so `/resume` shows what a session is about instead of its first message. `/title` names it now; `/title <name>` sets one by hand. |
 | `prompts/cn.md` | `/cn` | Ask the model to think and respond in Simplified Chinese. Sent as a user message, which works where a system-prompt instruction does not. |
 | `APPEND_SYSTEM.md` | (manual) | Appended to the default system prompt. Currently empty.
 
@@ -43,6 +44,13 @@ When this list changes, install what's new, then `/reload`. Upgrade with `pi upd
 
 Binding the rule to the tool keeps them in sync: no rule without the tool, no tool without the rule. It also states the decision point (`before each tool call`) rather than the desired state, which is what makes the model actually run the check.
 
+## session-title details
+
+- The name is written once, after the 6th user turn has settled, and never changed automatically afterwards. `/name` and `/title <name>` still override it.
+- It comes from one side-channel model call that reads user messages, assistant text and tool calls so far (head and tail of the transcript). Nothing is added to the conversation; you only see a `Session titled: …` notification.
+- Sessions resumed without a name get one after their next settled turn.
+- Env: `PI_SESSION_TITLE=0` disables it, `PI_SESSION_TITLE_TURNS=N` changes the threshold, `PI_SESSION_TITLE_MODEL=provider/model` picks a cheaper model for the call (default: the session's model).
+
 ## bg details
 
 - Tasks are detached processes; killing targets the whole process group (SIGTERM, SIGKILL after 5 s).
@@ -59,6 +67,7 @@ pi-agent-kits/
 ├── APPEND_SYSTEM.md
 ├── extensions/
 │   ├── bg/index.ts
+│   ├── session-title/index.ts
 │   └── trace/             # index.ts, viewer.html, README.md, screenshot.png
 └── prompts/cn.md
 ```

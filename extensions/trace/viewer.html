@@ -193,6 +193,7 @@ function parse(txt){
     switch (r.t) {
       case 'm': S.msgs.set(r.id, r.msg); break;
       case 'session': S.meta = r; S.model = S.model || r.model; break;
+      case 'name': S.meta.name = r.name || undefined; break;
       case 'model': S.model = r.model; break;
       case 'run': r.items = []; S.runs.set(r.id, r); S.runOrder.push(r); curRun = r; touch(r.ts); break;
       case 'run_end': { const run = S.runs.get(r.id); if (run) { run.end = r.ts; run.aborted = r.aborted; } touch(r.ts); break; }
@@ -422,6 +423,7 @@ function render(){
   const q = ($('#q').value || '').trim().toLowerCase();
   const st = stats();
   $('#h-sub').textContent = `${S.meta.name || sessionId.slice(0, 8)} · ${S.meta.cwd || ''}`;
+  document.title = S.meta.name ? `${S.meta.name} · pi trace` : 'pi trace';
   setStatus();
   const sc = window.scrollY;
   $('#main').innerHTML = (S.runOrder.length ? renderSummary(st) + renderSpark() + renderTimeline() + `<div class="panel"><h3>conversation flow</h3>${renderRuns(q)}</div>` : '<div class="empty">No runs recorded yet in this session.</div>');
