@@ -4,7 +4,7 @@ Zero-dependency local trace viewer for the [pi](https://pi.dev) coding agent.
 
 Records every LLM call and tool call of a session — the exact messages the model saw, what it said, how long each step took, tokens and cost — and shows it in one page in your browser. Built for the moment you think *"why did the agent do that?"*.
 
-![screenshot](docs/screenshot.png)
+![screenshot](screenshot.png)
 
 ## Install
 
