@@ -100,10 +100,10 @@
   .tool { margin:6px 0 0 16px; border-left:2px solid #3ecf8e55; padding-left:10px; }
   .tool.child { margin-left:40px; }
   .tool .th { display:flex; gap:10px; align-items:baseline; }
-  .tool .tn { font-weight:600; color:var(--ok); }
-  .tool .ta { color:var(--fg); flex:1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-  .tool .tm { color:var(--dim); }
-  .tool .st { min-width:14px; }
+  .tool .tn { font-weight:600; color:var(--ok); flex-shrink:0; white-space:nowrap; }
+  .tool .ta { color:var(--fg); flex:1; min-width:0; white-space:pre-wrap; word-break:break-word; overflow-wrap:anywhere; user-select:text; }
+  .tool .tm { color:var(--dim); flex-shrink:0; white-space:nowrap; }
+  .tool .st { min-width:14px; flex-shrink:0; }
   .tool .st.bad { color:var(--err); }
   .tool .rl { color:var(--dim); font-size:11px; margin-left:6px; }
   /* context deep-dive */
@@ -332,7 +332,7 @@ function renderTool(t){
   const k = 'tool:' + t.id, open = S.open.has(k);
   const bad = t.ok === false, running = !t.end;
   let args; try { args = JSON.stringify(t.args); } catch { args = String(t.args); }
-  return `<div class="tool clamp ${t.parent ? 'child' : ''} ${open ? 'open' : ''}" data-k="${k}" id="card-${t.id}"><div class="th" onclick="toggle('${k}')">${ARR}<span class="tn">${esc(t.name)}</span><code class="ta">${esc(args)}</code><span class="tm">${fmtMs(t.ms ?? (t.end ? t.end - t.ts : null))}</span><span class="st ${bad ? 'bad' : ''}">${bad ? '✗' : running ? '…' : '✓'}</span></div><pre>${esc(resText(t) || (running ? '… running' : '(no output)'))}</pre></div>`;
+  return `<div class="tool clamp ${t.parent ? 'child' : ''} ${open ? 'open' : ''}" data-k="${k}" id="card-${t.id}"><div class="th" onclick="toggle('${k}')">${ARR}<span class="tn">${esc(t.name)}</span><code class="ta" onclick="if(window.getSelection().toString())event.stopPropagation()">${esc(args)}</code><span class="tm">${fmtMs(t.ms ?? (t.end ? t.end - t.ts : null))}</span><span class="st ${bad ? 'bad' : ''}">${bad ? '✗' : running ? '…' : '✓'}</span></div><pre>${esc(resText(t) || (running ? '… running' : '(no output)'))}</pre></div>`;
 }
 // Extract human-readable text from a tool result (handles both new and legacy previews).
 function resText(t){
