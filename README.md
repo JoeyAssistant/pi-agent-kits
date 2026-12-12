@@ -25,6 +25,16 @@ ln -sf /path/to/pi-agent-kits/APPEND_SYSTEM.md ~/.pi/agent/APPEND_SYSTEM.md
 | `prompts/cn.md` | `/cn` | Ask the model to think and respond in Simplified Chinese. Sent as a user message, which works where a system-prompt instruction does not. |
 | `APPEND_SYSTEM.md` | (manual) | Appended to the default system prompt. Currently empty.
 
+## Third-party packages
+
+Community extensions I use but don't maintain. A Pi package cannot pull in other Pi packages, so install them separately:
+
+```bash
+pi install npm:pi-subagents   # subagent delegation + scripted multi-agent workflows (nicobailon/pi-subagents)
+```
+
+When this list changes, install what's new, then `/reload`. Upgrade with `pi update --extensions`.
+
 ## Why the rules live in the tools
 
 `bg` carries its own prompt guideline (shown in `<rules>` only while the tool is active):
