@@ -1,6 +1,6 @@
 # pi-agent-kits
 
-My personal [pi](https://pi.dev) coding agent kit, packaged as a single [Pi package](https://github.com/earendil-works/pi-coding-agent/blob/main/docs/packages.md): extensions, prompt templates, and the system-prompt addendum, all in one repository.
+My personal [pi](https://pi.dev) coding agent kit, packaged as a single [Pi package](https://github.com/earendil-works/pi-coding-agent/blob/main/docs/packages.md): extensions, skills, prompt templates, and the system-prompt addendum, all in one repository.
 
 ## Deploy on a new machine
 
@@ -23,6 +23,7 @@ ln -sf /path/to/pi-agent-kits/APPEND_SYSTEM.md ~/.pi/agent/APPEND_SYSTEM.md
 | `extensions/bg/` | `bg` tool | Run long shell commands in the background. Returns at once with a task id; when the command finishes, the result is injected into the session and the agent is woken to report it. `action: start / status / kill`. |
 | `extensions/trace/` | `/trace` command | Local viewer for every LLM call, tool call, timing and token usage of a session. `/trace` opens the current session; `/trace show` prints the URL; `/trace off/on` toggles recording; `/trace stop` stops the server; `/trace rm <id>` deletes a recorded session. |
 | `extensions/session-title/` | auto, `/title` | Names the session automatically after its 6th user turn, from the conversation so far, so `/resume` shows what a session is about instead of its first message. `/title` names it now; `/title <name>` sets one by hand. |
+| `skills/prompt-writer/` | skill | Collaboration workflow for writing anything an LLM reads — prompts, skills, project docs. Align on topic / audience / purpose first, fix the section outline, then write section by section with self-checks; term consistency is enforced on every pass. |
 | `prompts/cn.md` | `/cn` | Ask the model to think and respond in Simplified Chinese. Sent as a user message, which works where a system-prompt instruction does not. |
 | `APPEND_SYSTEM.md` | (manual) | Appended to the default system prompt. Currently empty.
 
@@ -69,6 +70,8 @@ pi-agent-kits/
 │   ├── bg/index.ts
 │   ├── session-title/index.ts
 │   └── trace/             # index.ts, viewer.html, README.md, screenshot.png
+├── skills/
+│   └── prompt-writer/SKILL.md
 └── prompts/cn.md
 ```
 
