@@ -35,8 +35,8 @@ Long sessions (hundreds of runs) stay fast because the summary, chart and timeli
 ## What you see
 
 - **Summary cards** — wall time, LLM time, tool time, tokens in/out with cache hit rate, peak context relative to the model window, cost, errors.
-- **Timeline** — the whole session in two fixed-height lanes (LLM calls, tool calls), built to find problems rather than to read: errors in red, slow calls in amber (TTFT > 30 s or total > 2 min), stretches where nothing ran hatched. Chips above it count each class; click one to fade everything else. Click any bar to jump to it. The stall threshold scales with session length (0.5 % of wall time, at least 2 min). Pressing Escape is not counted as an error.
-- **Conversation flow** — in the order it happened: user message → thinking → response → tool calls with their results → next LLM call. Every step is expandable. The latest 30 runs are shown, **newest first**; **load earlier runs** at the top of the list goes back in pages of 30 (a filter searches every run).
+- **Timeline** — the whole session in two fixed-height lanes (model turns, tool calls), built to find problems rather than to read: errors in red, slow turns in amber (TTFT > 30 s or total > 2 min), stretches where nothing ran hatched. Chips above it count each class; click one to fade everything else. Click any bar to jump to it. The stall threshold scales with session length (0.5 % of wall time, at least 2 min). Pressing Escape is not counted as an error.
+- **Conversation flow** — in the order it happened, using pi's own terms: a **run** is everything between your message and the agent stopping; each **turn** inside it is one model request plus the tool calls it returned. Every step is expandable. The latest 30 runs are shown, **newest first**; **load earlier runs** at the top of the list goes back in pages of 30 (a filter searches every run).
 - **Context sent to the model** — the exact messages of each call, with only the messages that are new or removed since the previous call highlighted. Compaction shows up as `−N removed`; prompt changes show up as a system patch.
 
 ## Configuration
