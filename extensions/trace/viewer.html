@@ -13,11 +13,10 @@
   header { position:sticky; top:0; z-index:5; background:var(--bg); border-bottom:1px solid var(--bd); padding:10px 20px; display:flex; gap:16px; align-items:center; flex-wrap:wrap; }
   header .title { font-weight:600; }
   header .dim { color:var(--dim); }
-  header input[type=search] { background:var(--card); color:var(--fg); border:1px solid var(--bd); border-radius:6px; padding:5px 10px; width:260px; }
+  header input[type=search] { background:var(--card); color:var(--fg); border:1px solid var(--bd); border-radius:6px; padding:5px 10px; width:220px; flex:none; }
+  header .btns { display:flex; gap:8px; margin-left:auto; flex:none; }
   header label { color:var(--dim); cursor:pointer; user-select:none; }
   button { background:var(--card); color:var(--fg); border:1px solid var(--bd); border-radius:6px; padding:4px 10px; cursor:pointer; }
-  button.danger { color:var(--err); border-color:transparent; }
-  button.danger:hover, button.danger.confirm { border-color:var(--err); background:#ff6b6b22; }
   button.x { padding:0 7px; line-height:20px; font-size:13px; color:var(--dim); }
   button.x:hover, button.x.confirm { color:var(--err); border-color:var(--err); background:#ff6b6b22; }
   main { max-width:1280px; margin:0 auto; padding:16px 20px 80px; }
@@ -29,6 +28,8 @@
   .card.err .v { color:var(--err); }
   .panel { background:var(--card); border:1px solid var(--bd); border-radius:8px; padding:12px; margin-bottom:14px; }
   .panel h3 { margin:0 0 8px; font-size:12px; color:var(--dim); text-transform:uppercase; letter-spacing:.05em; }
+  h3.flow-h { display:flex; align-items:center; gap:12px; }
+  button.ord { font-size:11px; padding:2px 8px; text-transform:none; letter-spacing:normal; color:var(--fg); }
   /* rotating disclosure triangle */
   .arr { display:inline-block; width:0; height:0; border-left:6px solid currentColor; border-top:4.5px solid transparent; border-bottom:4.5px solid transparent; margin-right:7px; opacity:.55; transition:transform .15s ease; vertical-align:middle; transform-origin:40% 50%; }
   .open > .arr, .open > .run-h > .arr, .open > .bh > .arr, .open > .mh > .arr, .open > .th > .arr, .open > .h > .arr, .open > .ch > .arr, .open > .uh > .arr, .open > .sh > .arr { transform:rotate(90deg); opacity:.9; }
@@ -167,16 +168,21 @@
   <span id="h-title"><span class="title">pi trace</span></span>
   <span id="h-sub" class="dim mono"></span>
   <input type="search" id="q" placeholder="filter… (prompt, output, tool args/results)">
-  <button id="collapse">collapse all</button>
-  <button id="refresh" title="Fetch now (R)">refresh now</button>
-  <button id="pause" title="Pause / resume automatic refresh (Space)">pause</button>
-  <button id="delete" class="danger" title="Delete this session's trace file" hidden>delete</button>
-  <span id="status" class="dim"></span>
+  <span id="status" class="dim" style="flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis"></span>
+  <span class="btns">
+    <button id="collapse" title="Collapse every run, turn and block">collapse all</button>
+    <button id="refresh" title="Fetch now (R)">refresh now</button>
+    <button id="pause" title="Pause / resume automatic refresh (Space)">pause</button>
+  </span>
 </header>
 <main id="main"><div class="empty">loading…</div></main>
 <script>
-const PAGE = 30; // runs rendered at a time, newest first
-const S = { recs:'', msgs:new Map(), runs:new Map(), runOrder:[], llms:new Map(), llmOrder:[], tools:new Map(), meta:{}, model:null, first:Infinity, last:0, open:new Set(), shut:new Set(), paused:false, live:false, limit:PAGE, tlFocus:'' };
+const PAGE = 10; // runs rendered at a time; "load earlier" adds another PAGE
+// Panels below the summary that are switched off for now; flip to bring them back.
+const SHOW_SPARK = false, SHOW_TIMELINE = false;
+const S = { recs:'', msgs:new Map(), runs:new Map(), runOrder:[], llms:new Map(), llmOrder:[], tools:new Map(), meta:{}, model:null, first:Infinity, last:0, open:new Set(), shut:new Set(), paused:false, live:false, limit:PAGE, tlFocus:'', turnDesc:true };
+function toggleTurnOrder(){ S.turnDesc = !S.turnDesc; render(); const h = document.querySelector('.flow-h'); if (h) h.scrollIntoView({ block: 'start' }); }
+window.toggleTurnOrder = toggleTurnOrder;
 const $ = (s, el=document) => el.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const sessionId = decodeURIComponent(location.pathname.slice(1));
@@ -201,7 +207,15 @@ const TIP = {
 };
 
 // ---------- formatting ----------
-const fmtMs = ms => ms == null ? '–' : ms < 1000 ? Math.round(ms)+'ms' : ms < 60000 ? (ms/1000).toFixed(1)+'s' : Math.floor(ms/60000)+'m'+Math.round(ms%60000/1000)+'s';
+// <1s ms, <1min s, <1h m+s, then h+m (seconds dropped: nobody needs them at that scale)
+const fmtMs = ms => {
+  if (ms == null) return '–';
+  if (ms < 1000) return Math.round(ms)+'ms';
+  if (ms < 60000) return (ms/1000).toFixed(1).replace(/\.0$/, '')+'s';
+  if (ms < 3600000) return Math.floor(ms/60000)+'m'+Math.round(ms%60000/1000)+'s';
+  const m = Math.round(ms%3600000/60000); // 59.6 min would round to 60 → carry into the hour
+  return Math.floor(ms/3600000) + (m === 60 ? 1 : 0) + 'h' + (m === 60 ? 0 : m) + 'm';
+};
 const fmtTok = n => n == null ? '–' : n >= 1e6 ? (n/1e6).toFixed(2)+'M' : n >= 1000 ? (n/1000).toFixed(1)+'k' : String(n);
 const fmtCost = c => c == null ? '–' : c < 0.01 ? c.toFixed(5) : c.toFixed(3);
 const fmtTime = ts => new Date(ts).toTimeString().slice(0,8);
@@ -479,17 +493,19 @@ function renderRun(run, q){
     const prevSys = ri > 0 ? S.runOrder[ri - 1].sys : undefined;
     const sysChanged = run.sys != null && prevSys != null && run.sys !== prevSys;
     const sk = 'sys:' + run.id;
-    const items = run.items.map(l => renderLlm(l, l.idx, q)).join('');
+    // turns inside a run: newest first by default (what you want while the agent is working), oldest
+    // first for reading a run front to back. S.turnDesc is toggled from the flow panel header.
+    const items = (S.turnDesc ? run.items.slice().reverse() : run.items).map(l => renderLlm(l, l.idx, q)).join('');
     const tok = run.items.reduce((a, l) => a + (ctxTokens(l.usage) || 0), 0), outT = run.items.reduce((a, l) => a + (l.usage ? l.usage.output : 0), 0);
     const cost = run.items.reduce((a, l) => a + (l.usage && l.usage.cost ? l.usage.cost.total : 0), 0);
     const tools = [...S.tools.values()].filter(t => run.items.some(l => l.id === t.llm));
     const errs = run.items.filter(isErr).length + tools.filter(t => t.ok === false).length;
     const hid = q ? run.items.filter(l => !matches(l, l.idx, q)).length : 0;
     return `<section class="run ${open ? 'open' : ''}" data-k="${k}" id="card-${run.id}">
-      <div class="run-h" onclick="toggle('${k}')">${ARR}<span class="idx">run ${run.n}</span><span class="time">${fmtTime(run.ts)} · ${fmtMs(run.end ? run.end - run.ts : null)}</span><span class="prompt" title="${esc(run.prompt)}">${esc((run.prompt || '(no prompt)').replace(/\s+/g, ' ').slice(0, 220))}</span>
+      <div class="run-h" onclick="toggle('${k}')">${ARR}<span class="idx">run ${run.n}</span><span class="time" title="start → end (wall time: model + tools + waiting)">${run.end ? `${fmtTime(run.ts)} → ${fmtTime(run.end)} (${fmtMs(run.end - run.ts)})` : `${fmtTime(run.ts)} · running`}</span><span class="prompt" title="${esc(run.prompt)}">${esc((run.prompt || '(no prompt)').replace(/\s+/g, ' ').slice(0, 220))}</span>
         <span class="mono meta" style="color:var(--dim)">${run.items.length} turn${run.items.length === 1 ? '' : 's'} · ${tools.length} tool call${tools.length === 1 ? '' : 's'} · in ${fmtTok(tok)} → out ${fmtTok(outT)} · $${fmtCost(cost)}</span>${errs ? `<span class="tag err">${errs} errors</span>` : ''}${run.aborted ? '<span class="tag warn">aborted</span>' : ''}${!run.end ? '<span class="tag warn">running</span>' : ''}</div>
       <div class="run-b">
-        ${run.sys != null ? `<div class="sysline ${S.open.has(sk) ? 'open' : ''}" data-k="${sk}"><div class="h" onclick="toggle('${sk}')">${ARR}system prompt · ${run.sys.length} chars${sysChanged ? '<span class="tag new">changed since previous turn</span>' : ''}${ri > 0 && !sysChanged ? ' <span style="opacity:.6">(identical to previous)</span>' : ''}</div><pre>${esc(run.sys)}</pre></div>` : ''}
+        ${run.sys != null ? `<div class="sysline ${S.open.has(sk) ? 'open' : ''}" data-k="${sk}"><div class="h" onclick="toggle('${sk}')">${ARR}system prompt · ${run.sys.length} chars <span class="meta" title="rough estimate: characters ÷ 4. Close for English, low for Chinese.">(≈${fmtTok(Math.round(run.sys.length / 4))} tok)</span>${sysChanged ? '<span class="tag new">changed since previous turn</span>' : ''}${ri > 0 && !sysChanged ? ' <span style="opacity:.6">(identical to previous)</span>' : ''}</div><pre>${esc(run.sys)}</pre></div>` : ''}
         ${items}${q ? `<div class="hidden-n">${hid} hidden by filter</div>` : ''}
       </div></section>`;
 }
@@ -522,11 +538,14 @@ function render(){
   if (!sessionId) return renderIndex();
   const q = ($('#q').value || '').trim().toLowerCase();
   const st = stats();
-  $('#h-sub').textContent = `${S.meta.name || sessionId.slice(0, 8)} · ${S.meta.cwd || ''}`;
+  const cwd = (S.meta.cwd || '').split('/').filter(Boolean);
+  const dir = cwd.length ? cwd[cwd.length - 1] : '', name = S.meta.name || sessionId.slice(0, 8);
+  // "agent-factory · agent-factory" helps nobody: show the directory only when it adds information
+  $('#h-sub').innerHTML = name === dir ? `<span title="${esc(S.meta.cwd || '')}">${esc(dir)}</span>` : `${esc(name)} · <span title="${esc(S.meta.cwd || '')}">${esc(dir)}</span>`;
   document.title = S.meta.name ? `${S.meta.name} · pi trace` : 'pi trace';
   setStatus();
   const sc = window.scrollY, inner = saveScroll();
-  $('#main').innerHTML = (S.runOrder.length ? renderSummary(st) + renderSpark() + renderTimeline() + `<div class="panel"><h3>conversation flow</h3>${renderRuns(q)}</div>` : '<div class="empty">No runs recorded yet in this session.</div>');
+  $('#main').innerHTML = (S.runOrder.length ? renderSummary(st) + (SHOW_SPARK ? renderSpark() : '') + (SHOW_TIMELINE ? renderTimeline() : '') + `<div class="panel"><h3 class="flow-h">conversation flow <button class="ord" onclick="toggleTurnOrder()" title="Order of turns inside a run">turns: ${S.turnDesc ? 'newest' : 'oldest'} first ⇅</button></h3>${renderRuns(q)}</div>` : '<div class="empty">No runs recorded yet in this session.</div>');
   window.scrollTo(0, sc);
   // innerHTML rebuilds every node, so panels the user had opened would come back closed on each
   // poll. renderLlm restores the open class; rebuild their bodies here (only the opened ones).
@@ -585,7 +604,6 @@ async function delSession(id, el){
     const r = await fetch(`/${id}.jsonl${QS}`, { method: 'DELETE' });
     if (!r.ok && r.status !== 404) throw new Error('HTTP ' + r.status);
   } catch { el.disabled = false; el.textContent = el.dataset.label; alert('Could not reach the viewer server — run /trace in pi to restart it'); return; }
-  if (sessionId) { location.href = '/' + QS; return; }
   el.closest('tr')?.remove();
 }
 window.delAsk = delAsk;
@@ -599,8 +617,7 @@ $('#q').addEventListener('input', () => { if (sessionId) render(); });
 $('#collapse').addEventListener('click', () => { S.collapsed = !S.collapsed; S.open.clear(); $('#collapse').textContent = S.collapsed ? 'expand all' : 'collapse all'; render(); });
 $('#pause').addEventListener('click', () => { S.paused = !S.paused; $('#pause').textContent = S.paused ? 'resume' : 'pause'; setStatus(); if (!S.paused) { if (sessionId) load().then(schedule); else renderIndex(); } });
 $('#refresh').addEventListener('click', () => { failCount = 0; if (sessionId) load().then(schedule); else renderIndex(); });
-$('#delete').addEventListener('click', function(){ delAsk(sessionId, this); });
-if (sessionId) { const a = $('#h-list'); a.href = '/' + QS; a.hidden = false; $('#delete').hidden = false; load().then(schedule); setInterval(setStatus, 1000); } else { renderIndex(); timer = setInterval(renderIndex, IDLE_MS); }
+if (sessionId) { const a = $('#h-list'); a.href = '/' + QS; a.hidden = false; load().then(schedule); setInterval(setStatus, 1000); } else { renderIndex(); timer = setInterval(renderIndex, IDLE_MS); }
 </script>
 </body>
 </html>

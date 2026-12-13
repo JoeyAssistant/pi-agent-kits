@@ -28,7 +28,7 @@ If `git clone` over HTTPS to github.com is slow on your network, retry: pi re-at
 | `/trace stop` | Stop the viewer server |
 | `/trace rm <id>` | Delete a recorded session's trace file (Tab completes the ids) |
 
-In the page: `Space` pauses/resumes auto-refresh, `R` refreshes now, hover any ⓘ for a metric definition. Click **‹ sessions** in the header to switch to another recorded session; the list shows each session's first and last prompt, and **✕** deletes a recording (click twice; the **delete** button on a session page does the same). A session that is still being recorded can be deleted too — pi recreates the file on its next write, keeping only what comes after. The page polls every second while the agent is running, every 15 s when idle, and not at all while the tab is hidden.
+In the page: `Space` pauses/resumes auto-refresh, `R` refreshes now, hover any ⓘ for a metric definition. Click **‹ sessions** in the header to switch to another recorded session; the list shows each session's first and last prompt, and **✕** deletes a recording (click twice to confirm). A session that is still being recorded can be deleted too — pi recreates the file on its next write, keeping only what comes after. The page polls every second while the agent is running, every 15 s when idle, and not at all while the tab is hidden.
 
 Long sessions (hundreds of runs) stay fast because the summary, chart and timeline are computed from the whole trace but the conversation flow only builds DOM for the runs on screen, and a call's **context sent to the model** panel is built when you open it.
 
@@ -36,7 +36,7 @@ Long sessions (hundreds of runs) stay fast because the summary, chart and timeli
 
 - **Summary cards** — wall time, LLM time, tool time, tokens in/out with cache hit rate, peak context relative to the model window, cost, errors.
 - **Timeline** — the whole session in two fixed-height lanes (model turns, tool calls), built to find problems rather than to read: errors in red, slow turns in amber (TTFT > 30 s or total > 2 min), stretches where nothing ran hatched. Chips above it count each class; click one to fade everything else. Click any bar to jump to it. The stall threshold scales with session length (0.5 % of wall time, at least 2 min). Pressing Escape is not counted as an error.
-- **Conversation flow** — in the order it happened, using pi's own terms: a **run** is everything between your message and the agent stopping; each **turn** inside it is one model request plus the tool calls it returned. Every step is expandable. The latest 30 runs are shown, **newest first**; **load earlier runs** at the top of the list goes back in pages of 30 (a filter searches every run).
+- **Conversation flow** — in the order it happened, using pi's own terms: a **run** is everything between your message and the agent stopping; each **turn** inside it is one model request plus the tool calls it returned. Every step is expandable. The latest 10 runs are shown, **newest first**; **load earlier runs** at the top of the list goes back in pages of 10 (a filter searches every run).
 - **Context sent to the model** — the exact messages of each call, with only the messages that are new or removed since the previous call highlighted. Compaction shows up as `−N removed`; prompt changes show up as a system patch.
 
 ## Configuration
