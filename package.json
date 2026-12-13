@@ -1,7 +1,7 @@
 {
   "name": "pi-agent-kits",
   "version": "0.1.0",
-  "description": "Personal pi coding agent kit: background commands (bg), session trace viewer (/trace), and prompt templates.",
+  "description": "Personal pi coding agent kit: background commands (bg), session trace viewer (/trace), prompt templates, and the prompt-writer skill.",
   "license": "MIT",
   "keywords": ["pi-package"],
   "repository": {
@@ -14,6 +14,7 @@
   },
   "pi": {
     "extensions": ["./extensions/bg/index.ts", "./extensions/trace/index.ts", "./extensions/session-title/index.ts"],
-    "prompts": ["./prompts/*.md"]
+    "prompts": ["./prompts/*.md"],
+    "skills": ["./skills"]
   }
 }
