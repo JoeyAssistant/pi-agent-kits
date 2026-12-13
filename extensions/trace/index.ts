@@ -12,6 +12,7 @@
  *         /trace show     print the viewer URL for the current session (no browser)
  *         /trace off|on   stop / resume recording (persisted in ~/.pi/traces/.disabled)
  *         /trace stop     stop the viewer server
+ *         /trace rm <id>  delete a recorded session's trace file (same as ✕ in the session list)
  *
  * The session list is a page in the viewer itself: "‹ sessions" in the page header.
  *
@@ -131,6 +132,10 @@ function safeId(p: string): string | null {
   return m ? m[1] : null;
 }
 
+// Parsed-per-file cache keyed by (size, mtime): the list page polls every 15 s and reads whole files
+// to find the last prompt, which would otherwise re-parse every trace on each poll.
+const listCache = new Map<string, { key: string; data: any }>();
+
 async function listSessions(): Promise<any[]> {
   const { readdir, stat, readFile } = await import("node:fs/promises");
   let names: string[] = [];
@@ -143,19 +148,21 @@ async function listSessions(): Promise<any[]> {
   for (const n of names) {
     const p = join(TRACE_DIR, n);
     const st = await stat(p);
-    const head = await readFile(p, "utf8").then((s) => s.slice(0, 200_000));
-    let prompt: string | undefined, name: string | undefined, cwd: string | undefined, model: string | undefined, runs = 0;
-    for (const line of head.split("\n")) {
+    const key = `${st.size}-${Math.floor(st.mtimeMs)}`;
+    const cached = listCache.get(n);
+    if (cached && cached.key === key) { out.push(cached.data); continue; }
+    const text = await readFile(p, "utf8"); // whole file: the last prompt and the run count live at the end
+    let prompt: string | undefined, lastPrompt: string | undefined, name: string | undefined, cwd: string | undefined, runs = 0;
+    for (const line of text.split("\n")) {
       if (!line) continue;
-      try {
-        const r = JSON.parse(line);
-        if (r.t === "session") { name = r.name; cwd = r.cwd; model = r.model ?? model; }
-        if (r.t === "name") name = r.name;
-        if (r.t === "model") model = r.model;
-        if (r.t === "run") { runs++; if (!prompt && r.prompt) prompt = r.prompt; }
-      } catch {}
+      let r; try { r = JSON.parse(line); } catch { continue; }
+      if (r.t === "session") { name = r.name; cwd = r.cwd; }
+      else if (r.t === "name") name = r.name;
+      else if (r.t === "run") { runs++; if (r.prompt) { prompt ??= r.prompt; lastPrompt = r.prompt; } }
     }
-    out.push({ id: n.slice(0, -6), name, cwd, model, runs, prompt, mtime: st.mtimeMs, size: st.size });
+    const data = { id: n.slice(0, -6), name, cwd, runs, prompt, lastPrompt, mtime: st.mtimeMs, size: st.size };
+    listCache.set(n, { key, data });
+    out.push(data);
   }
   out.sort((a, b) => b.mtime - a.mtime);
   return out;
@@ -189,6 +196,13 @@ function ensureServer(): Promise<void> {
         if (!id) { res.writeHead(404); return res.end("not found"); }
         if (path.endsWith(".jsonl")) {
           const p = join(TRACE_DIR, `${id}.jsonl`);
+          if (req.method === "DELETE") {
+            // safeId() already restricts `id` to [\w-]+, so p cannot leave TRACE_DIR
+            const existed = existsSync(p);
+            if (existed) { rmSync(p); listCache.delete(`${id}.jsonl`); }
+            res.writeHead(existed ? 200 : 404, { "content-type": "application/json" });
+            return res.end(JSON.stringify({ ok: existed }));
+          }
           if (!existsSync(p)) { res.writeHead(404); return res.end(""); }
           const st = statSync(p);
           const etag = `"${st.size}-${Math.floor(st.mtimeMs)}"`;
@@ -314,8 +328,16 @@ export default function (pi: ExtensionAPI) {
   pi.on("session_info_changed", (e) => write({ t: "name", name: e.name ?? null }));
 
   pi.registerCommand("trace", {
-    description: "Trace viewer: /trace = open current session, /trace show = print viewer URL, /trace off|on = stop/resume recording, /trace stop = stop the viewer server",
-    getArgumentCompletions: (prefix) => ["show", "off", "on", "stop"].filter((s) => s.startsWith(prefix)).map((s) => ({ value: s, label: s })),
+    description: "Trace viewer: /trace = open current session, /trace show = print viewer URL, /trace off|on = stop/resume recording, /trace stop = stop the viewer server, /trace rm <id> = delete a recorded session",
+    getArgumentCompletions: async (prefix) => {
+      // "rm <id>": once "rm" is typed, complete with the recorded sessions
+      const m = prefix.match(/^rm\s+(\S*)$/);
+      if (m) {
+        const list = await listSessions();
+        return list.filter((s) => s.id.startsWith(m[1])).map((s) => ({ value: s.id, label: `${s.id.slice(0, 8)}  ${(s.name || s.lastPrompt || "").replace(/\s+/g, " ").slice(0, 50)}` }));
+      }
+      return ["show", "off", "on", "stop", "rm"].filter((s) => s.startsWith(prefix)).map((s) => ({ value: s, label: s }));
+    },
     handler: async (args, ctx) => {
       const arg = args.trim();
       if (arg === "off" || arg === "on") {
@@ -330,6 +352,17 @@ export default function (pi: ExtensionAPI) {
         const was = !!server;
         closeServer();
         ctx.ui.notify(was ? `Trace: viewer server stopped (port ${PORT})` : "Trace: viewer server was not running", "info");
+        return;
+      }
+      if (arg.startsWith("rm")) {
+        const id = arg.slice(2).trim();
+        if (!id) { ctx.ui.notify("Trace: usage /trace rm <session-id>  (Tab completes the list)", "warning"); return; }
+        if (!/^[\w-]+$/.test(id)) { ctx.ui.notify(`Trace: invalid session id "${id}"`, "error"); return; }
+        const p = join(TRACE_DIR, `${id}.jsonl`);
+        if (!existsSync(p)) { ctx.ui.notify(`Trace: no recording for ${id}`, "warning"); return; }
+        rmSync(p);
+        listCache.delete(`${id}.jsonl`);
+        ctx.ui.notify(`Trace: deleted recording ${id}`, "info");
         return;
       }
       init(ctx);

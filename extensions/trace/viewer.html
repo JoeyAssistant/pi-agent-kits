@@ -16,6 +16,10 @@
   header input[type=search] { background:var(--card); color:var(--fg); border:1px solid var(--bd); border-radius:6px; padding:5px 10px; width:260px; }
   header label { color:var(--dim); cursor:pointer; user-select:none; }
   button { background:var(--card); color:var(--fg); border:1px solid var(--bd); border-radius:6px; padding:4px 10px; cursor:pointer; }
+  button.danger { color:var(--err); border-color:transparent; }
+  button.danger:hover, button.danger.confirm { border-color:var(--err); background:#ff6b6b22; }
+  button.x { padding:0 7px; line-height:20px; font-size:13px; color:var(--dim); }
+  button.x:hover, button.x.confirm { color:var(--err); border-color:var(--err); background:#ff6b6b22; }
   main { max-width:1280px; margin:0 auto; padding:16px 20px 80px; }
   .cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(130px,1fr)); gap:8px; margin-bottom:14px; }
   .card { background:var(--card); border:1px solid var(--bd); border-radius:8px; padding:8px 12px; }
@@ -35,18 +39,34 @@
   .clamp:not(.open) pre::after { content:""; position:absolute; left:0; right:0; bottom:0; height:1.3em; background:linear-gradient(transparent, #0b0d11); pointer-events:none; }
   .clamp.open pre { max-height:60vh !important; overflow:auto !important; }
   /* timeline */
-  .tl .axis { display:flex; justify-content:space-between; color:var(--dim); font-size:11px; margin-left:190px; border-bottom:1px solid var(--bd); padding-bottom:2px; }
-  .tl .row { display:flex; align-items:center; height:30px; }
-  .tl .rl { width:180px; flex:none; color:var(--dim); font-size:12px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; padding-right:10px; cursor:pointer; }
-  .tl .rl:hover { color:var(--fg); }
-  .tl .rb { flex:1; position:relative; height:30px; border-left:1px solid var(--bd); }
-  .tl .lane { position:absolute; left:0; right:0; height:12px; }
-  .tl .bar { position:absolute; top:0; height:12px; border-radius:3px; background:var(--gen); opacity:.9; cursor:pointer; overflow:hidden; min-width:2px; }
-  .tl .bar:hover { opacity:1; outline:1px solid #fff3; }
-  .tl .bar .ttft { position:absolute; left:0; top:0; bottom:0; background:#9cc4ff; }
-  .tl .bar.tool { background:var(--ok); opacity:.75; }
-  .tl .bar.tool.bad { background:var(--err); }
-  .tl .bar.bad { background:var(--err); }
+  .tl .axis { display:flex; justify-content:space-between; color:var(--dim); font-size:11px; border-bottom:1px solid var(--bd); padding-bottom:2px; margin-top:6px; }
+  .tl .chips { display:flex; gap:6px; flex-wrap:wrap; margin:4px 0 8px; }
+  .tl .chip { font-size:11.5px; padding:2px 9px; border-radius:10px; border:1px solid var(--bd); color:var(--dim); cursor:pointer; user-select:none; }
+  .tl .chip:hover { color:var(--fg); }
+  .tl .chip.on { color:#0b0d11; font-weight:600; }
+  .tl .chip.err.on { background:var(--err); border-color:var(--err); }
+  .tl .chip.slow.on { background:var(--warn); border-color:var(--warn); }
+  .tl .chip.gap.on { background:#8a94a6; border-color:#8a94a6; }
+  .tl .chip.ok { cursor:default; }
+  /* the swimlanes: fixed height whatever the run count */
+  .tl .lanebox { position:relative; height:70px; }
+  .tl .lane { position:absolute; left:0; right:0; height:18px; }
+  .tl .lab { position:absolute; left:4px; top:1px; font-size:10px; color:var(--dim); z-index:2; pointer-events:none; text-transform:uppercase; letter-spacing:.05em; }
+  .tl .bar { position:absolute; top:0; height:18px; background:var(--gen); opacity:.55; cursor:pointer; min-width:1px; }
+  .tl .bar:hover { opacity:1; outline:1px solid #fff5; }
+  .tl .bar .ttft { position:absolute; left:0; top:0; bottom:0; background:#9cc4ff; opacity:.7; }
+  .tl .bar.tool { background:var(--ok); }
+  .tl .bar.bad { background:var(--err); opacity:1; }
+  .tl .bar.slow { background:var(--warn); opacity:1; }
+  .tl .bar.slow .ttft { background:#fff; }
+  .tl .gap { position:absolute; top:0; height:18px; min-width:3px; background:repeating-linear-gradient(135deg, #8a94a633 0 3px, transparent 3px 7px); border-left:1px solid #8a94a655; border-right:1px solid #8a94a655; cursor:pointer; }
+  .tl .gap:hover { background:repeating-linear-gradient(135deg, #8a94a666 0 3px, transparent 3px 7px); }
+  /* when a chip is active, everything else fades so that class stands out */
+  .tl.focus .bar, .tl.focus .gap { opacity:.12; }
+  .tl.focus.err .bar.bad { opacity:1; }
+  .tl.focus.slow .bar.slow { opacity:1; }
+  .tl.focus.gap .gap { opacity:1; }
+  .tl.focus .bar:hover, .tl.focus .gap:hover { opacity:1; }
   svg.spark { width:100%; height:70px; display:block; }
   /* run */
   .run { background:var(--card); border:1px solid var(--bd); border-radius:8px; margin-bottom:12px; }
@@ -127,7 +147,10 @@
   table.list { width:100%; border-collapse:collapse; }
   table.list td, table.list th { text-align:left; padding:8px 10px; border-bottom:1px solid var(--bd); }
   table.list td.dim, table.list th { color:var(--dim); font-weight:500; }
+  table.list td.lp { max-width:360px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  table.list td.act { width:28px; text-align:right; }
   .empty { color:var(--dim); padding:40px; text-align:center; }
+  .load-more { padding:6px 0 10px; text-align:center; color:var(--dim); font-size:12px; }
   .hide { display:none; }
   /* ⓘ hover definition */
   .info { display:inline-block; width:13px; height:13px; line-height:12px; text-align:center; border-radius:50%; border:1px solid var(--dim); color:var(--dim); font-size:9px; font-style:normal; margin-left:5px; cursor:help; position:relative; vertical-align:middle; user-select:none; }
@@ -141,17 +164,19 @@
 <body>
 <header>
   <a id="h-list" href="/" hidden>‹ sessions</a>
-  <span class="title">pi trace</span>
+  <span id="h-title"><span class="title">pi trace</span></span>
   <span id="h-sub" class="dim mono"></span>
   <input type="search" id="q" placeholder="filter… (prompt, output, tool args/results)">
   <button id="collapse">collapse all</button>
   <button id="refresh" title="Fetch now (R)">refresh now</button>
   <button id="pause" title="Pause / resume automatic refresh (Space)">pause</button>
+  <button id="delete" class="danger" title="Delete this session's trace file" hidden>delete</button>
   <span id="status" class="dim"></span>
 </header>
 <main id="main"><div class="empty">loading…</div></main>
 <script>
-const S = { recs:'', msgs:new Map(), runs:new Map(), runOrder:[], llms:new Map(), llmOrder:[], tools:new Map(), meta:{}, model:null, first:Infinity, last:0, open:new Set(), shut:new Set(), paused:false, live:false };
+const PAGE = 30; // runs rendered at a time, newest first
+const S = { recs:'', msgs:new Map(), runs:new Map(), runOrder:[], llms:new Map(), llmOrder:[], tools:new Map(), meta:{}, model:null, first:Infinity, last:0, open:new Set(), shut:new Set(), paused:false, live:false, limit:PAGE, tlFocus:'' };
 const $ = (s, el=document) => el.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const sessionId = decodeURIComponent(location.pathname.slice(1));
@@ -181,6 +206,8 @@ const fmtTok = n => n == null ? '–' : n >= 1e6 ? (n/1e6).toFixed(2)+'M' : n >=
 const fmtCost = c => c == null ? '–' : c < 0.01 ? c.toFixed(5) : c.toFixed(3);
 const fmtTime = ts => new Date(ts).toTimeString().slice(0,8);
 const ctxTokens = u => u ? (u.input + u.cacheRead + u.cacheWrite) : null;
+// A failed model call. stop="aborted" is you pressing Escape — not a failure — even though it carries an errorMessage.
+const isErr = l => l.stop === 'error' || (!!l.err && l.stop !== 'aborted') || (l.http || []).length > 0;
 
 // ---------- parse ----------
 function touch(ts){ if(ts < S.first) S.first = ts; if(ts > S.last) S.last = ts; }
@@ -195,9 +222,9 @@ function parse(txt){
       case 'session': S.meta = r; S.model = S.model || r.model; break;
       case 'name': S.meta.name = r.name || undefined; break;
       case 'model': S.model = r.model; break;
-      case 'run': r.items = []; S.runs.set(r.id, r); S.runOrder.push(r); curRun = r; touch(r.ts); break;
+      case 'run': r.items = []; r.idx = S.runOrder.length; S.runs.set(r.id, r); S.runOrder.push(r); curRun = r; touch(r.ts); break;
       case 'run_end': { const run = S.runs.get(r.id); if (run) { run.end = r.ts; run.aborted = r.aborted; } touch(r.ts); break; }
-      case 'llm': r.http = []; r.tools = []; S.llms.set(r.id, r); S.llmOrder.push(r); if (r.ctxWin) S.ctxWin = r.ctxWin; (S.runs.get(r.run) || (curRun && !r.run ? curRun : orphanRun(r))).items.push(r); touch(r.ts); break;
+      case 'llm': r.http = []; r.tools = []; r.idx = S.llmOrder.length; S.llms.set(r.id, r); S.llmOrder.push(r); if (r.ctxWin) S.ctxWin = r.ctxWin; (S.runs.get(r.run) || (curRun && !r.run ? curRun : orphanRun(r))).items.push(r); touch(r.ts); break;
       case 'ttft': { const l = S.llms.get(r.id); if (l) l.ttft = r.ts - l.ts; break; }
       case 'llm_end': { const l = S.llms.get(r.id); if (l) Object.assign(l, { end:r.ts, out:r.out, stop:r.stop, err:r.err, usage:r.usage, durMs:r.durMs, model:r.model || l.model, thinking:r.thinking }); touch(r.ts); break; }
       case 'tool': r.end = undefined; S.tools.set(r.id, r); { const l = S.llms.get(r.llm); if (l) l.tools.push(r); } touch(r.ts); break;
@@ -253,7 +280,7 @@ function stats(){
   const sum = f => L.reduce((a, l) => a + (f(l) || 0), 0);
   const u = f => sum(l => l.usage ? f(l.usage) : 0);
   const ctxs = L.map(l => ctxTokens(l.usage)).filter(x => x != null);
-  const errors = L.filter(l => l.stop === 'error' || l.err).length + T.filter(t => t.ok === false).length + sum(l => l.http.length);
+  const errors = L.filter(isErr).length + T.filter(t => t.ok === false).length;
   return {
     wall: S.last - S.first, llmTime: done.reduce((a, l) => a + (l.end - l.ts), 0),
     toolTime: T.reduce((a, t) => a + (t.ms ?? (t.end ? t.end - t.ts : 0)), 0),
@@ -283,31 +310,63 @@ function renderSpark(){
   const pt = (i, v) => `${(i / (L.length - 1) * W).toFixed(1)},${(H - 6 - v / max * (H - 12)).toFixed(1)}`;
   const ctx = L.map((l, i) => pt(i, ctxTokens(l.usage))).join(' ');
   const out = L.map((l, i) => pt(i, l.usage.output)).join(' ');
-  const dots = L.map((l, i) => (l.stop === 'error' || l.err || l.http.length) ? `<circle cx="${(i / (L.length - 1) * W).toFixed(1)}" cy="${H - 6}" r="3" fill="var(--err)"><title>${esc(l.id)} ${esc(l.err || l.stop || l.http)}</title></circle>` : '').join('');
+  const dots = L.map((l, i) => isErr(l) ? `<circle cx="${(i / (L.length - 1) * W).toFixed(1)}" cy="${H - 6}" r="3" fill="var(--err)"><title>${esc(l.id)} ${esc(l.err || l.stop || l.http)}</title></circle>` : '').join('');
   return `<div class="panel"><h3>context size per LLM call (blue) · output tokens (green) · <span style="color:var(--err)">●</span> errors — max ${fmtTok(max)}</h3>
     <svg class="spark" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none"><polyline points="${ctx}" fill="none" stroke="var(--acc)" stroke-width="1.5"/><polyline points="${out}" fill="none" stroke="var(--ok)" stroke-width="1.5"/>${dots}</svg></div>`;
 }
 
 // ---------- timeline ----------
+// Problem-first: normal calls are dim background; errors (red), slow calls (amber) and gaps where
+// nothing ran (hatched) stand out. Chips at the top count each class and focus one on click.
+const SLOW_TTFT = 30_000, SLOW_TOTAL = 120_000, GAP = 120_000;
+function timelineIssues(wall){
+  const slow = new Set(), err = new Set();
+  for (const l of S.llmOrder) {
+    const total = l.end ? l.end - l.ts : null;
+    if (isErr(l)) err.add(l.id);
+    if ((l.ttft != null && l.ttft > SLOW_TTFT) || (total != null && total > SLOW_TOTAL)) slow.add(l.id);
+  }
+  for (const t of S.tools.values()) if (t.ok === false) err.add(t.id);
+  // gaps: nothing ran for a while — a stalled agent, or you stepping away. The bar scales with the
+  // session: 2 min matters in a 10-minute session, not in an 11-hour one.
+  const gapMin = Math.max(GAP, wall * 0.005);
+  const busy = [];
+  for (const l of S.llmOrder) busy.push([l.ts, l.end || l.ts]);
+  for (const t of S.tools.values()) busy.push([t.ts, t.end || t.ts]);
+  for (const r of S.runOrder) { const l0 = r.items[0]; if (l0) busy.push([r.ts, Math.min(l0.ts, r.end || l0.ts)]); }
+  busy.sort((a, b) => a[0] - b[0]);
+  const gaps = [];
+  if (!busy.length) return { slow, err, gaps, gapMin };
+  // walk the merged busy intervals; a gap is the empty stretch between two of them
+  let cur = busy[0];
+  for (let i = 1; i < busy.length; i++) {
+    const iv = busy[i];
+    if (iv[0] > cur[1]) { if (iv[0] - cur[1] > gapMin) gaps.push([cur[1], iv[0]]); cur = iv; }
+    else if (iv[1] > cur[1]) cur = [cur[0], iv[1]];
+  }
+  return { slow, err, gaps, gapMin };
+}
 function renderTimeline(){
   if (!S.runOrder.length || S.last <= S.first) return '';
-  const wall = S.last - S.first, pct = (a, b) => `left:${(a / wall * 100).toFixed(3)}%;width:${Math.max(0.15, (b - a) / wall * 100).toFixed(3)}%`;
+  const wall = S.last - S.first, pct = (a, b) => `left:${(a / wall * 100).toFixed(3)}%;width:${Math.max(0.1, (b - a) / wall * 100).toFixed(3)}%`;
+  const { slow, err, gaps, gapMin } = timelineIssues(wall);
+  const focus = S.tlFocus; // '' | 'err' | 'slow' | 'gap'
+  const llmBars = S.llmOrder.map(l => {
+    const e = (l.end || S.last) - S.first, cls = err.has(l.id) ? 'bad' : slow.has(l.id) ? 'slow' : '';
+    return `<div class="bar ${cls}" style="${pct(l.ts - S.first, e)}" data-goto="${l.id}" title="LLM ${esc(l.id)} · turn ${l.turn} · TTFT ${fmtMs(l.ttft)} · total ${fmtMs(l.end ? l.end - l.ts : null)}${l.stop === 'aborted' ? ' · aborted by you' : l.err ? ' · ' + esc(l.err) : ''}${(l.http || []).length ? ' · HTTP ' + l.http.join(',') : ''}">${l.ttft != null ? `<span class="ttft" style="width:${(l.ttft / Math.max(1, (l.end || S.last) - l.ts) * 100).toFixed(1)}%"></span>` : ''}</div>`;
+  }).join('');
+  const toolBars = [...S.tools.values()].map(t => `<div class="bar tool ${err.has(t.id) ? 'bad' : ''}" style="${pct(t.ts - S.first, (t.end || S.last) - S.first)}" data-goto="${t.llm}" title="${esc(t.name)} · ${fmtMs(t.ms ?? (t.end ? t.end - t.ts : null))}${t.ok === false ? ' · ERROR' : ''}"></div>`).join('');
+  const gapBars = gaps.map(([a, b]) => `<div class="gap" style="${pct(a - S.first, b - S.first)}" title="nothing ran for ${fmtMs(b - a)} (${fmtTime(a)}–${fmtTime(b)})"></div>`).join('');
   const ticks = Array.from({length: 11}, (_, i) => `<span>${fmtMs(wall * i / 10)}</span>`).join('');
-  let rows = '';
-  for (const run of S.runOrder) {
-    const a = run.ts - S.first, b = (run.end || S.last) - S.first;
-    const llmBars = [], toolBars = [];
-    for (const l of run.items) {
-      const e = (l.end || S.last) - S.first, bad = l.stop === 'error' || l.err;
-      llmBars.push(`<div class="bar ${bad ? 'bad' : ''}" style="${pct(l.ts - S.first, e)}" data-goto="${l.id}" title="LLM ${esc(l.id)} · TTFT ${fmtMs(l.ttft)} · total ${fmtMs(l.end ? l.end - l.ts : null)}${l.err ? ' · ' + esc(l.err) : ''}">${l.ttft != null ? `<span class="ttft" style="width:${(l.ttft / Math.max(1, (l.end || S.last) - l.ts) * 100).toFixed(1)}%"></span>` : ''}</div>`);
-    }
-    for (const t of S.tools.values()) if (run.items.some(l => l.id === t.llm)) {
-      toolBars.push(`<div class="bar tool ${t.ok === false ? 'bad' : ''}" style="${pct(t.ts - S.first, (t.end || S.last) - S.first)}" data-goto="${t.llm}" title="${esc(t.name)} · ${fmtMs(t.ms ?? (t.end ? t.end - t.ts : null))}${t.ok === false ? ' · ERROR' : ''}"></div>`);
-    }
-    rows += `<div class="row"><div class="rl" data-goto-r="${run.id}">#${run.n} ${fmtTime(run.ts)} · ${fmtMs(run.end ? run.end - run.ts : null)}${run.aborted ? ' ⛔' : ''}</div><div class="rb"><div class="lane" style="top:2px">${llmBars.join('')}</div><div class="lane" style="top:16px">${toolBars.join('')}</div></div></div>`;
-  }
-  return `<div class="panel tl"><h3>timeline · lane 1: LLM (light = TTFT, dark = generation) · lane 2: tools</h3><div class="axis">${ticks}</div>${rows}</div>`;
+  const chip = (k, n, label) => n ? `<span class="chip ${k} ${focus === k ? 'on' : ''}" onclick="tlFocus('${k}')">${n} ${label}</span>` : '';
+  const chips = chip('err', err.size, 'errors') + chip('slow', slow.size, `slow calls (TTFT >${Math.round(SLOW_TTFT / 1000)}s or total >${Math.round(SLOW_TOTAL / 60000)}min)`) + chip('gap', gaps.length, `stalls (nothing ran for >${fmtMs(gapMin)})`);
+  return `<div class="panel tl ${focus ? 'focus ' + focus : ''}" id="tl"><h3>timeline · LLM (light = TTFT) · tools · <span style="color:var(--err)">■</span> error · <span style="color:var(--warn)">■</span> slow · <span style="color:var(--dim)">▨</span> idle</h3>
+    <div class="chips">${chips || '<span class="chip ok">no errors, no slow calls, no stalls</span>'}</div>
+    <div class="lanebox"><span class="lab">llm</span><div class="lane" style="top:4px">${llmBars}</div><span class="lab" style="top:41px">tools</span><div class="lane" style="top:44px">${gapBars}${toolBars}</div></div>
+    <div class="axis">${ticks}</div></div>`;
 }
+function tlFocus(k){ S.tlFocus = S.tlFocus === k ? '' : k; render(); }
+window.tlFocus = tlFocus;
 
 // ---------- flow rendering ----------
 // New input for this call, in reading order. Tool results already shown under their tool call are skipped.
@@ -350,7 +409,7 @@ function matches(l, idx, q){
   return h.toLowerCase().includes(q);
 }
 function renderLlm(l, idx, q){
-  const out = S.msgs.get(l.out), running = !l.end, u = l.usage, bad = l.stop === 'error' || l.err;
+  const out = S.msgs.get(l.out), running = !l.end, u = l.usage, bad = isErr(l);
   const hidden = q && !matches(l, idx, q);
   const total = l.end ? l.end - l.ts : Date.now() - l.ts; // from request build → last token (ttft is measured from the same point)
   let outHtml = '';
@@ -366,14 +425,11 @@ function renderLlm(l, idx, q){
   } else if (running) outHtml += `<div class="meta" style="color:var(--warn);margin:6px 0 0 16px">● waiting for the model…</div>`;
   if (l.tools.length) outHtml += `<div class="blk" style="margin-top:10px"><div class="bh" style="color:var(--dim)"><span class="lbl" style="color:var(--ok)">🔧 tool calls</span> <span>${l.tools.length}</span></div>${l.tools.map(renderTool).join('')}</div>`;
   const tags = (l.http || []).map(s => `<span class="tag warn">HTTP ${s}</span>`).join('') + (l.thinking ? `<span class="tag">${esc(l.thinking)}</span>` : '');
-  // context deep-dive
+  // context deep-dive (the panel body is built lazily in toggleCtx — it is the heaviest part of the page)
   const prev = idx > 0 ? new Set(S.llmOrder[idx - 1].input) : new Set();
   const cur = new Set(l.input); let removed = 0; for (const id of prev) if (!cur.has(id)) removed++;
   const newN = l.input.filter(id => !prev.has(id)).length, hid = l.input.length - newN;
   const ik = 'inp:' + l.id;
-  let ctxRows = '', hide = null;
-  l.input.forEach((id, i) => { const m = S.msgs.get(id); if (!m) return; const isNew = !prev.has(id); if (!isNew) { (hide ||= []).push(id); return; } if (hide) { ctxRows += unchHtml(hide); hide = null; } ctxRows += ctxMsgHtml(id, m, isNew, i); });
-  if (hide) ctxRows += unchHtml(hide);
   return `<div class="llm ${hidden ? 'hide' : ''}" id="card-${l.id}">
     <div class="llm-h"><b>LLM ${l.n ?? l.id}</b><span class="meta">turn ${l.turn}</span><span class="meta">${esc(l.model || '')}</span>
       <span><span class="lbl">ttft</span><span class="num">${fmtMs(l.ttft)}</span>${tip(TIP.ttft)}</span><span><span class="lbl">gen</span><span class="num">${fmtMs(Math.max(0, total - (l.ttft || 0)))}</span>${tip(TIP.gen)}</span><span><span class="lbl">total</span><span class="num">${fmtMs(total)}</span>${tip(TIP.total)}</span>
@@ -384,24 +440,51 @@ function renderLlm(l, idx, q){
     <div class="llm-b">
       ${renderFlowIn(l, idx)}
       ${outHtml}
-      <div class="inp ${S.open.has(ik) ? 'open' : ''}" data-k="${ik}"><div class="h" onclick="toggle('${ik}')">${ARR}context sent to the model · ${l.input.length} msgs · ${fmtTok(ctxTokens(u))} tok${newN ? ` · <span style="color:var(--acc)">+${newN} new</span>` : ''}${removed ? ` · <span style="color:var(--warn)">−${removed} removed</span>` : ''}${hid ? ` · ${hid} unchanged` : ''}${tip(TIP.ctx)}</div><div class="msgs">${ctxRows}</div></div>
+      <div class="inp ${S.open.has(ik) ? 'open' : ''}" data-k="${ik}" data-ctx="${l.id}"><div class="h" onclick="toggleCtx('${ik}')">${ARR}context sent to the model · ${l.input.length} msgs · ${fmtTok(ctxTokens(u))} tok${newN ? ` · <span style="color:var(--acc)">+${newN} new</span>` : ''}${removed ? ` · <span style="color:var(--warn)">−${removed} removed</span>` : ''}${hid ? ` · ${hid} unchanged` : ''}${tip(TIP.ctx)}</div><div class="msgs"></div></div>
     </div></div>`;
 }
+// Built only when the user opens the panel: every input message of the call, with unchanged runs collapsed.
+function renderLlmCtx(l, idx){
+  const prev = idx > 0 ? new Set(S.llmOrder[idx - 1].input) : new Set();
+  let ctxRows = '', hide = null;
+  l.input.forEach((id, i) => { const m = S.msgs.get(id); if (!m) return; const isNew = !prev.has(id); if (!isNew) { (hide ||= []).push(id); return; } if (hide) { ctxRows += unchHtml(hide); hide = null; } ctxRows += ctxMsgHtml(id, m, isNew, i); });
+  if (hide) ctxRows += unchHtml(hide);
+  return ctxRows;
+}
+function toggleCtx(k, force){
+  const on = force ?? !S.open.delete(k); if (on) S.open.add(k); else S.open.delete(k);
+  document.querySelectorAll(`[data-k="${CSS.escape(k)}"]`).forEach(el => {
+    el.classList.toggle('open', on);
+    if (on && !el.dataset.built) { const l = S.llms.get(el.dataset.ctx); el.querySelector('.msgs').innerHTML = renderLlmCtx(l, l.idx); el.dataset.built = '1'; }
+  });
+}
+window.toggleCtx = toggleCtx;
 function unchHtml(ids){ const k = 'unch:' + ids[0]; return `<div class="unch ${S.open.has(k) ? 'open' : ''}" data-k="${k}"><div class="h" onclick="toggle('${k}')">${ARR}… ${ids.length} unchanged messages from earlier in the conversation</div><div class="body">${ids.map(id => ctxMsgHtml(id, S.msgs.get(id), false)).join('')}</div></div>`; }
 function ctxMsgHtml(id, m, isNew, i){ const k = 'msg:' + id + ':' + i, open = S.open.has(k); return `<div class="msg ${isNew ? 'new' : ''} ${open ? 'open' : ''}" data-k="${k}"><div class="mh" onclick="toggle('${k}')">${ARR}${roleLabel(m)}<span class="prev">${esc(msgPrev(m))}</span></div><div class="full">${msgFull(m)}</div></div>`; }
 
+// Only the most recent S.limit runs are rendered, newest first; "load earlier" extends the window.
+// Summary, spark and timeline are cheap aggregates and always cover every run. A filter bypasses
+// paging so old runs stay searchable.
 function renderRuns(q){
-  return S.runOrder.map((run, ri) => {
+  const total = S.runOrder.length;
+  const list = q ? S.runOrder.slice().reverse() : S.runOrder.slice(Math.max(0, total - S.limit)).reverse();
+  const more = !q && total > S.limit ? `<div class="load-more"><button onclick="loadEarlier()">load ${Math.min(PAGE, total - S.limit)} earlier runs</button> <span>showing the latest ${S.limit} of ${total} runs, newest first</span></div>` : '';
+  return more + list.map(run => renderRun(run, q)).join('');
+}
+function loadEarlier(){ S.limit += PAGE; render(); }
+window.loadEarlier = loadEarlier;
+function renderRun(run, q){
+    const ri = run.idx;
     const k = 'run:' + run.id, open = S.open.has(k) || !S.collapsed;
     const prevSys = ri > 0 ? S.runOrder[ri - 1].sys : undefined;
     const sysChanged = run.sys != null && prevSys != null && run.sys !== prevSys;
     const sk = 'sys:' + run.id;
-    const items = run.items.map(l => renderLlm(l, S.llmOrder.indexOf(l), q)).join('');
+    const items = run.items.map(l => renderLlm(l, l.idx, q)).join('');
     const tok = run.items.reduce((a, l) => a + (ctxTokens(l.usage) || 0), 0), outT = run.items.reduce((a, l) => a + (l.usage ? l.usage.output : 0), 0);
     const cost = run.items.reduce((a, l) => a + (l.usage && l.usage.cost ? l.usage.cost.total : 0), 0);
     const tools = [...S.tools.values()].filter(t => run.items.some(l => l.id === t.llm));
-    const errs = run.items.filter(l => l.stop === 'error' || l.err).length + tools.filter(t => t.ok === false).length;
-    const hid = q ? run.items.filter(l => !matches(l, S.llmOrder.indexOf(l), q)).length : 0;
+    const errs = run.items.filter(isErr).length + tools.filter(t => t.ok === false).length;
+    const hid = q ? run.items.filter(l => !matches(l, l.idx, q)).length : 0;
     return `<section class="run ${open ? 'open' : ''}" data-k="${k}" id="card-${run.id}">
       <div class="run-h" onclick="toggle('${k}')">${ARR}<span class="idx">user turn #${run.n}</span><span class="time">${fmtTime(run.ts)} · ${fmtMs(run.end ? run.end - run.ts : null)}</span><span class="prompt" title="${esc(run.prompt)}">${esc((run.prompt || '(no prompt)').replace(/\s+/g, ' ').slice(0, 220))}</span>
         <span class="mono meta" style="color:var(--dim)">${run.items.length} LLM · ${tools.length} tools · in ${fmtTok(tok)} → out ${fmtTok(outT)} · $${fmtCost(cost)}</span>${errs ? `<span class="tag err">${errs} errors</span>` : ''}${run.aborted ? '<span class="tag warn">aborted</span>' : ''}${!run.end ? '<span class="tag warn">running</span>' : ''}</div>
@@ -409,7 +492,6 @@ function renderRuns(q){
         ${run.sys != null ? `<div class="sysline ${S.open.has(sk) ? 'open' : ''}" data-k="${sk}"><div class="h" onclick="toggle('${sk}')">${ARR}system prompt · ${run.sys.length} chars${sysChanged ? '<span class="tag new">changed since previous turn</span>' : ''}${ri > 0 && !sysChanged ? ' <span style="opacity:.6">(identical to previous)</span>' : ''}</div><pre>${esc(run.sys)}</pre></div>` : ''}
         ${items}${q ? `<div class="hidden-n">${hid} hidden by filter</div>` : ''}
       </div></section>`;
-  }).join('');
 }
 
 // ---------- render ----------
@@ -428,6 +510,9 @@ function render(){
   const sc = window.scrollY;
   $('#main').innerHTML = (S.runOrder.length ? renderSummary(st) + renderSpark() + renderTimeline() + `<div class="panel"><h3>conversation flow</h3>${renderRuns(q)}</div>` : '<div class="empty">No runs recorded yet in this session.</div>');
   window.scrollTo(0, sc);
+  // innerHTML rebuilds every node, so panels the user had opened would come back closed on each
+  // poll. renderLlm restores the open class; rebuild their bodies here (only the opened ones).
+  for (const k of S.open) if (k.startsWith('inp:')) toggleCtx(k, true);
 }
 const QS = location.search; // carries ?k=<token> when the server requires it
 let etag = null, timer = null, failCount = 0;
@@ -453,11 +538,31 @@ function schedule(){
 }
 async function renderIndex(){
   if (S.paused || document.hidden) return;
-  document.querySelector('header').innerHTML = '<span class="title">pi trace · sessions</span><span class="dim">~/.pi/traces</span>';
+  // only the title span is rewritten: the header's buttons keep their listeners
+  $('#h-title').innerHTML = '<span class="title">pi trace · sessions</span><span class="dim">~/.pi/traces</span>';
   let list; try { list = await (await fetch(`/api/sessions${QS}`)).json(); } catch { $('#main').innerHTML = '<div class="empty">⚠ viewer server not reachable — run /trace in pi to restart it</div>'; return; }
-  $('#main').innerHTML = `<table class="list"><tr><th>session</th><th>last activity</th><th>runs</th><th>size</th><th>model</th><th>cwd</th><th>first prompt</th></tr>` +
-    (list.map(s => `<tr><td><a href="/${s.id}${QS}">${esc(s.name || s.id.slice(0, 8))}</a></td><td class="dim">${new Date(s.mtime).toLocaleString()}</td><td class="dim">${s.runs}</td><td class="dim">${(s.size / 1024).toFixed(0)}k</td><td class="dim">${esc(s.model || '')}</td><td class="dim">${esc(s.cwd || '')}</td><td class="dim">${esc((s.prompt || '').replace(/\s+/g, ' ').slice(0, 120))}</td></tr>`).join('') || '<tr><td class="dim">no traces yet</td></tr>') + '</table>';
+  $('#main').innerHTML = `<table class="list"><tr><th>session</th><th>last activity</th><th>runs</th><th>cwd</th><th>first prompt</th><th>last prompt</th><th></th></tr>` +
+    (list.map(s => `<tr data-id="${s.id}"><td><a href="/${s.id}${QS}">${esc(s.name || s.id.slice(0, 8))}</a></td><td class="dim">${new Date(s.mtime).toLocaleString()}</td><td class="dim">${s.runs}</td><td class="dim" title="${esc(s.cwd || '')}">${esc((s.cwd || '').split('/').filter(Boolean).slice(-2).join('/'))}</td><td class="dim lp" title="${esc(s.prompt || '')}">${esc((s.prompt || '').replace(/\s+/g, ' ').slice(0, 160))}</td><td class="dim lp" title="${esc(s.lastPrompt || '')}">${esc((s.lastPrompt || '').replace(/\s+/g, ' ').slice(0, 160))}</td><td class="act"><button class="x" title="Delete this recording" onclick="delAsk('${s.id}', this)">✕</button></td></tr>`).join('') || '<tr><td class="dim">no traces yet</td></tr>') + '</table>';
 }
+// Two-step delete: first click asks, second click within 4 s deletes. No confirm() dialog, which
+// would block the page and its polling. Deleting a session that is still being recorded is allowed:
+// pi recreates the file on its next write, keeping only what comes after.
+async function delAsk(id, btn){
+  if (btn.classList.contains('confirm')) return delSession(id, btn);
+  const label = btn.dataset.label || (btn.dataset.label = btn.textContent);
+  btn.classList.add('confirm'); btn.textContent = 'sure?';
+  setTimeout(() => { btn.classList.remove('confirm'); btn.textContent = label; }, 4000);
+}
+async function delSession(id, el){
+  el.disabled = true;
+  try {
+    const r = await fetch(`/${id}.jsonl${QS}`, { method: 'DELETE' });
+    if (!r.ok && r.status !== 404) throw new Error('HTTP ' + r.status);
+  } catch { el.disabled = false; el.textContent = el.dataset.label; alert('Could not reach the viewer server — run /trace in pi to restart it'); return; }
+  if (sessionId) { location.href = '/' + QS; return; }
+  el.closest('tr')?.remove();
+}
+window.delAsk = delAsk;
 document.addEventListener('click', e => {
   const g = e.target.closest('[data-goto]'); if (g) { const el = $('#card-' + g.dataset.goto); if (el) { el.scrollIntoView({ behavior: 'smooth', block: 'center' }); el.classList.add('flash'); setTimeout(() => el.classList.remove('flash'), 1200); } }
   const gr = e.target.closest('[data-goto-r]'); if (gr) { const el = $('#card-' + gr.dataset.gotoR); if (el) { el.classList.add('open'); el.scrollIntoView({ behavior: 'smooth', block: 'start' }); } }
@@ -468,7 +573,8 @@ $('#q').addEventListener('input', () => { if (sessionId) render(); });
 $('#collapse').addEventListener('click', () => { S.collapsed = !S.collapsed; S.open.clear(); $('#collapse').textContent = S.collapsed ? 'expand all' : 'collapse all'; render(); });
 $('#pause').addEventListener('click', () => { S.paused = !S.paused; $('#pause').textContent = S.paused ? 'resume' : 'pause'; setStatus(); if (!S.paused) { if (sessionId) load().then(schedule); else renderIndex(); } });
 $('#refresh').addEventListener('click', () => { failCount = 0; if (sessionId) load().then(schedule); else renderIndex(); });
-if (sessionId) { const a = $('#h-list'); a.href = '/' + QS; a.hidden = false; load().then(schedule); setInterval(setStatus, 1000); } else { renderIndex(); timer = setInterval(renderIndex, IDLE_MS); }
+$('#delete').addEventListener('click', function(){ delAsk(sessionId, this); });
+if (sessionId) { const a = $('#h-list'); a.href = '/' + QS; a.hidden = false; $('#delete').hidden = false; load().then(schedule); setInterval(setStatus, 1000); } else { renderIndex(); timer = setInterval(renderIndex, IDLE_MS); }
 </script>
 </body>
 </html>
