@@ -500,24 +500,50 @@ window.toggle = toggle;
 // thinking blocks default to expanded; S.shut records the ones the user collapsed
 function toggleThink(k){ const shut = !S.shut.delete(k); if (shut) S.shut.add(k); document.querySelectorAll(`[data-k="${CSS.escape(k)}"]`).forEach(el => el.classList.toggle('open', !shut)); }
 window.toggleThink = toggleThink;
+// Inner scroll containers (thinking blocks, tool results, context panels…) have no id of their own, so
+// they are keyed by the id of the LLM card they live in plus their index among scrolled elements in
+// that card. Saved before an innerHTML rebuild and restored after, so a poll does not jump the
+// thinking block you are reading back to its top.
+function saveScroll(){
+  const m = new Map();
+  for (const card of document.querySelectorAll('.llm[id]')) {
+    card.querySelectorAll('pre, .msgs, .body, .full').forEach((el, i) => { if (el.scrollTop > 0) m.set(card.id + ':' + i, el.scrollTop); });
+  }
+  return m;
+}
+function restoreScroll(m){
+  if (!m.size) return;
+  for (const card of document.querySelectorAll('.llm[id]')) {
+    card.querySelectorAll('pre, .msgs, .body, .full').forEach((el, i) => { const t = m.get(card.id + ':' + i); if (t != null) el.scrollTop = t; });
+  }
+}
 function render(){
+  dirty = false;
   if (!sessionId) return renderIndex();
   const q = ($('#q').value || '').trim().toLowerCase();
   const st = stats();
   $('#h-sub').textContent = `${S.meta.name || sessionId.slice(0, 8)} · ${S.meta.cwd || ''}`;
   document.title = S.meta.name ? `${S.meta.name} · pi trace` : 'pi trace';
   setStatus();
-  const sc = window.scrollY;
+  const sc = window.scrollY, inner = saveScroll();
   $('#main').innerHTML = (S.runOrder.length ? renderSummary(st) + renderSpark() + renderTimeline() + `<div class="panel"><h3>conversation flow</h3>${renderRuns(q)}</div>` : '<div class="empty">No runs recorded yet in this session.</div>');
   window.scrollTo(0, sc);
   // innerHTML rebuilds every node, so panels the user had opened would come back closed on each
   // poll. renderLlm restores the open class; rebuild their bodies here (only the opened ones).
   for (const k of S.open) if (k.startsWith('inp:')) toggleCtx(k, true);
+  restoreScroll(inner);
 }
 const QS = location.search; // carries ?k=<token> when the server requires it
 let etag = null, timer = null, failCount = 0;
 const LIVE_MS = 1000, IDLE_MS = 15000, FAIL_MS = 5000;
-const setStatus = () => { $('#status').textContent = S.paused ? 'paused' : document.hidden ? 'hidden tab — not polling' : S.live ? `● live · polling every ${LIVE_MS / 1000}s` : `idle · polling every ${IDLE_MS / 1000}s · ${fmtTime(S.first)}–${fmtTime(S.last)}`; };
+const setStatus = () => { $('#status').textContent = (S.paused ? 'paused' : document.hidden ? 'hidden tab — not polling' : S.live ? `● live · polling every ${LIVE_MS / 1000}s` : `idle · polling every ${IDLE_MS / 1000}s · ${fmtTime(S.first)}–${fmtTime(S.last)}`) + (dirty ? ' · update deferred while you select' : ''); };
+// Rebuilding the DOM would drop a text selection (and the scroll position of inner boxes), so a
+// refresh is deferred while the pointer is down or something is selected; it runs as soon as that ends.
+let dirty = false, pointerDown = false;
+document.addEventListener('pointerdown', () => { pointerDown = true; }, true);
+document.addEventListener('pointerup', () => { pointerDown = false; if (dirty) { dirty = false; render(); } }, true);
+document.addEventListener('selectionchange', () => { if (dirty && !interacting()) { dirty = false; render(); } });
+const interacting = () => pointerDown || (getSelection && String(getSelection()).length > 0);
 async function load(){
   if (S.paused || document.hidden) { setStatus(); return; }
   try {
@@ -525,7 +551,7 @@ async function load(){
     if (r.status === 304) { failCount = 0; return; }
     const txt = r.ok ? await r.text() : '';
     etag = r.headers.get('etag'); failCount = 0;
-    if (txt !== S.recs) { parse(txt); render(); }
+    if (txt !== S.recs) { parse(txt); if (interacting()) { dirty = true; setStatus(); } else render(); }
   } catch (e) {
     failCount++;
     if (failCount === 1) $('#status').textContent = '⚠ viewer server not reachable — run /trace in pi to restart it (retrying…)';
