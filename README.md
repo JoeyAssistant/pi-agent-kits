@@ -21,7 +21,7 @@ ln -sf /path/to/pi-agent-kits/APPEND_SYSTEM.md ~/.pi/agent/APPEND_SYSTEM.md
 | Path | Loads as | What it does |
 |---|---|---|
 | `extensions/bg/` | `bg` tool | Run long shell commands in the background. Returns at once with a task id; when the command finishes, the result is injected into the session and the agent is woken to report it. `action: start / status / kill`. |
-| `extensions/trace/` | `/trace` command | Local viewer for every LLM call, tool call, timing and token usage of a session. `/trace` opens the current session; `/trace show` prints the URL; `/trace off/on` toggles recording; `/trace stop` stops the server. |
+| `extensions/trace/` | `/trace` command | Local viewer for every LLM call, tool call, timing and token usage of a session. `/trace` opens the current session; `/trace show` prints the URL; `/trace off/on` toggles recording; `/trace stop` stops the server; `/trace rm <id>` deletes a recorded session. |
 | `extensions/session-title/` | auto, `/title` | Names the session automatically after its 6th user turn, from the conversation so far, so `/resume` shows what a session is about instead of its first message. `/title` names it now; `/title <name>` sets one by hand. |
 | `prompts/cn.md` | `/cn` | Ask the model to think and respond in Simplified Chinese. Sent as a user message, which works where a system-prompt instruction does not. |
 | `APPEND_SYSTEM.md` | (manual) | Appended to the default system prompt. Currently empty.
