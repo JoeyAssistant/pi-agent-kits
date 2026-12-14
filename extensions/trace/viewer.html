@@ -162,6 +162,12 @@
   tr.selected td { background:#ffffff08; }
   .toolbar { display:flex; gap:14px; align-items:center; margin:0 0 6px; font-size:12px; }
   button.x:disabled { opacity:.4; cursor:default; }
+  /* message bar: send a message to the pi instance that recorded this session (only while it is idle) */
+  #say { position:sticky; bottom:0; z-index:5; display:flex; gap:8px; padding:10px 20px; background:var(--bg); border-top:1px solid var(--bd); }
+  #say textarea { flex:1; resize:none; height:40px; max-height:160px; background:var(--card); color:var(--fg); border:1px solid var(--bd); border-radius:6px; padding:8px 10px; font:14px/1.4 inherit; }
+  #say textarea:focus { outline:none; border-color:var(--acc); }
+  #say button { padding:0 16px; }
+  #say .hint { position:absolute; top:-20px; left:20px; font-size:11px; color:var(--dim); }
   .empty { color:var(--dim); padding:40px; text-align:center; }
   .load-more { padding:6px 0 10px; text-align:center; color:var(--dim); font-size:12px; }
   .hide { display:none; }
@@ -188,11 +194,12 @@
   </span>
 </header>
 <main id="main"><div class="empty">loading…</div></main>
+<div id="say" hidden><span class="hint"></span><textarea id="say-text" placeholder="Message this pi instance…  (Enter to send, Shift+Enter for a newline)"></textarea><button id="say-send">send</button></div>
 <script>
 const PAGE = 10; // runs rendered at a time; "load earlier" adds another PAGE
 // Panels below the summary that are switched off for now; flip to bring them back.
 const SHOW_SPARK = false, SHOW_TIMELINE = false;
-const S = { recs:'', msgs:new Map(), runs:new Map(), runOrder:[], llms:new Map(), llmOrder:[], tools:new Map(), meta:{}, model:null, first:Infinity, last:0, open:new Set(), shut:new Set(), paused:false, live:false, limit:PAGE, tlFocus:'', turnDesc:true };
+const S = { recs:'', msgs:new Map(), runs:new Map(), runOrder:[], llms:new Map(), llmOrder:[], tools:new Map(), meta:{}, model:null, first:Infinity, last:0, open:new Set(), shut:new Set(), paused:false, live:false, limit:PAGE, tlFocus:'', turnDesc:true, idle:null, sock:false };
 function toggleTurnOrder(){ S.turnDesc = !S.turnDesc; render(); const h = document.querySelector('.flow-h'); if (h) h.scrollIntoView({ block: 'start' }); }
 window.toggleTurnOrder = toggleTurnOrder;
 const $ = (s, el=document) => el.querySelector(s);
@@ -247,6 +254,7 @@ function parse(txt){
       case 'm': S.msgs.set(r.id, r.msg); break;
       case 'session': S.meta = r; S.model = S.model || r.model; break;
       case 'name': S.meta.name = r.name || undefined; break;
+      case 'state': S.idle = !!r.idle; break;
       case 'model': S.model = r.model; break;
       case 'run': r.items = []; r.idx = S.runOrder.length; S.runs.set(r.id, r); S.runOrder.push(r); curRun = r; touch(r.ts); break;
       case 'run_end': { const run = S.runs.get(r.id); if (run) { run.end = r.ts; run.aborted = r.aborted; } touch(r.ts); break; }
@@ -569,6 +577,33 @@ let etag = null, timer = null, failCount = 0;
 // idle polls are cheap (304, headers only) and the gap between runs must not feel like a stall:
 // a new run can only be noticed at the next poll, so keep that wait short.
 const LIVE_MS = 1000, IDLE_MS = 3000, FAIL_MS = 5000;
+// ----- message bar -----
+// Shown on a session page when that session's pi instance is live (a socket exists) and idle.
+const sayBar = () => $('#say');
+function syncSayBar(){
+  const bar = sayBar(); if (!bar || !sessionId) return;
+  const live = !!S.sock, idle = S.idle === true;
+  bar.hidden = !live;
+  const ta = $('#say-text'), btn = $('#say-send'), hint = bar.querySelector('.hint');
+  const running = live && !idle;
+  ta.disabled = running; btn.disabled = running || !ta.value.trim();
+  hint.textContent = !live ? '' : idle ? 'agent is waiting for input' : 'agent is running — sending is disabled until it settles';
+  hint.style.color = idle ? 'var(--ok)' : 'var(--warn)';
+}
+async function saySend(){
+  const ta = $('#say-text'), text = ta.value.trim(); if (!text) return;
+  const btn = $('#say-send'); btn.disabled = true; btn.textContent = 'sending…';
+  try {
+    const r = await fetch(`/api/say${QS}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: sessionId, text }) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !j.ok) { alert(j.error || `HTTP ${r.status}`); btn.textContent = 'send'; btn.disabled = false; return; }
+    ta.value = ''; btn.textContent = 'sent'; setTimeout(() => { btn.textContent = 'send'; }, 1200);
+  } catch (e) { alert('viewer server not reachable'); btn.textContent = 'send'; btn.disabled = false; }
+}
+window.saySend = saySend;
+$('#say-send').addEventListener('click', saySend);
+$('#say-text').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.metaKey && !e.ctrlKey) { e.preventDefault(); if (!$('#say-text').disabled) saySend(); } });
+$('#say-text').addEventListener('input', () => { $('#say-send').disabled = $('#say-text').disabled || !$('#say-text').value.trim(); });
 const setStatus = () => { $('#status').textContent = (S.paused ? 'paused' : document.hidden ? 'hidden tab — not polling' : S.live ? `● live · polling every ${LIVE_MS / 1000}s` : `idle · polling every ${IDLE_MS / 1000}s · ${fmtTime(S.first)}–${fmtTime(S.last)}`) + (dirty ? ' · update deferred while you select' : ''); };
 // Rebuilding the DOM would drop a text selection (and the scroll position of inner boxes), so a
 // refresh is deferred while the pointer is down or something is selected; it runs as soon as that ends.
@@ -584,7 +619,7 @@ async function load(){
     if (r.status === 304) { failCount = 0; return; }
     const txt = r.ok ? await r.text() : '';
     etag = r.headers.get('etag'); failCount = 0;
-    if (txt !== S.recs) { parse(txt); if (interacting()) { dirty = true; setStatus(); } else render(); }
+    if (txt !== S.recs) { parse(txt); if (interacting()) { dirty = true; setStatus(); } else render(); syncSayBar(); }
   } catch (e) {
     failCount++;
     if (failCount === 1) $('#status').textContent = '⚠ viewer server not reachable — run /trace in pi to restart it (retrying…)';
@@ -679,7 +714,8 @@ $('#q').addEventListener('input', () => { if (sessionId) render(); });
 $('#collapse').addEventListener('click', () => { S.collapsed = !S.collapsed; S.open.clear(); $('#collapse').textContent = S.collapsed ? 'expand all' : 'collapse all'; render(); });
 $('#pause').addEventListener('click', () => { S.paused = !S.paused; $('#pause').textContent = S.paused ? 'resume' : 'pause'; setStatus(); if (!S.paused) { if (sessionId) load().then(schedule); else renderIndex(); } });
 $('#refresh').addEventListener('click', () => { failCount = 0; if (sessionId) load().then(schedule); else renderIndex(); });
-if (sessionId) { const a = $('#h-list'); a.href = '/' + QS; a.hidden = false; load().then(schedule); setInterval(setStatus, 1000); } else { renderIndex(); timer = setInterval(renderIndex, IDLE_MS); }
+async function syncSock(){ try { const list = await (await fetch(`/api/sessions${QS}`)).json(); const me = list.find(s => s.id === sessionId); S.sock = !!(me && me.sock && me.live); if (me && S.idle == null) S.idle = me.idle; syncSayBar(); } catch {} }
+if (sessionId) { const a = $('#h-list'); a.href = '/' + QS; a.hidden = false; syncSock(); load().then(schedule); setInterval(setStatus, 1000); setInterval(syncSock, 5000); } else { renderIndex(); timer = setInterval(renderIndex, IDLE_MS); }
 </script>
 </body>
 </html>

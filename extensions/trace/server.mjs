@@ -18,6 +18,7 @@
  *         PI_TRACE_IDLE_MIN  exit after N idle minutes (default 0 = never; the server is independent now)
  */
 import { createServer, request } from "node:http";
+import { createConnection } from "node:net";
 import { existsSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { networkInterfaces } from "node:os";
 import { dirname, join } from "node:path";
@@ -74,17 +75,18 @@ export async function listSessions() {
     const cached = listCache.get(n);
     if (cached && cached.key === key) { out.push(cached.data); continue; }
     const text = await readFile(p, "utf8"); // whole file: the last prompt and the run count live at the end
-    let prompt, lastPrompt, name, cwd, pid, parent, task, runs = 0;
+    let prompt, lastPrompt, name, cwd, pid, parent, task, runs = 0, idle = null;
     for (const line of text.split("\n")) {
       if (!line) continue;
       let r; try { r = JSON.parse(line); } catch { continue; }
       if (r.t === "session") { name = r.name; cwd = r.cwd; pid = r.pid; parent = sessionIdFromFile(r.parent); } // older records stored the whole file name
       else if (r.t === "name") name = r.name;
+      else if (r.t === "state") idle = !!r.idle; // last state record wins
       else if (r.t === "run") { runs++; if (r.prompt) { prompt ??= r.prompt; lastPrompt = r.prompt; } }
       // A subagent's first message is its task; keep a short excerpt for the list when it has no name of its own.
       else if (r.t === "m" && parent && !task && r.msg?.role === "user") { const c = r.msg.content; const t = typeof c === "string" ? c : (c || []).map((b) => b?.text || "").join(" "); if (t.trim()) task = t.replace(/\s+/g, " ").trim().slice(0, 160); }
     }
-    const data = { id: n.slice(0, -6), name, cwd, pid, parent, task, runs, prompt, lastPrompt, mtime: st.mtimeMs, size: st.size };
+    const data = { id: n.slice(0, -6), name, cwd, pid, parent, task, runs, prompt, lastPrompt, mtime: st.mtimeMs, size: st.size, idle, sock: sockPath(n.slice(0, -6)) };
     listCache.set(n, { key, data });
     out.push(data);
   }
@@ -94,6 +96,26 @@ export async function listSessions() {
   for (const s of out) s.live = s.pid != null && live.has(s.pid);
   out.sort((a, b) => Number(b.live) - Number(a.live) || b.mtime - a.mtime);
   return out;
+}
+
+const SOCK_DIR = join(TRACE_DIR, "sock");
+const sockPath = (id) => join(SOCK_DIR, `${id}.sock`);
+
+// Forward a message to the pi instance recording `id` over its unix socket. The extension answers
+// {ok} or {ok:false, error}; "no socket" means that pi process is gone or never recorded this session.
+function say(id, text) {
+  return new Promise((resolve) => {
+    const path = sockPath(id);
+    if (!existsSync(path)) return resolve({ status: 404, body: { ok: false, error: "session is not live (no pi instance is recording it)" } });
+    const sock = createConnection(path);
+    let buf = "";
+    const fail = (e) => resolve({ status: 502, body: { ok: false, error: `cannot reach the pi instance: ${e?.code || e?.message || e}` } });
+    sock.on("error", fail);
+    sock.setTimeout(5000, () => { sock.destroy(); fail(new Error("timeout")); });
+    sock.on("data", (d) => (buf += d));
+    sock.on("end", () => { let r; try { r = JSON.parse(buf); } catch { r = { ok: false, error: "bad reply from pi" }; } resolve({ status: r.ok ? 200 : r.error === "agent is running" ? 409 : 400, body: r }); });
+    sock.end(JSON.stringify({ text }));
+  });
 }
 
 // A root session takes its subagent recordings with it: alone they explain nothing.
@@ -124,6 +146,15 @@ async function handleAsync(req, res) {
   if (TOKEN && url.searchParams.get("k") !== TOKEN) { res.writeHead(403); return res.end("forbidden"); }
   const path = decodeURIComponent(url.pathname);
   if (path === "/api/health") { res.writeHead(200, { "content-type": "application/json" }); return res.end(JSON.stringify({ ok: true, pid: process.pid, dir: TRACE_DIR })); }
+  if (path === "/api/say" && req.method === "POST") {
+    let body = "";
+    for await (const c of req) { body += c; if (body.length > 1_000_000) { res.writeHead(413); return res.end(); } }
+    let id, text; try { ({ id, text } = JSON.parse(body)); } catch { res.writeHead(400, { "content-type": "application/json" }); return res.end(JSON.stringify({ ok: false, error: "bad json" })); }
+    if (!id || !safeId(`/${id}`)) { res.writeHead(400, { "content-type": "application/json" }); return res.end(JSON.stringify({ ok: false, error: "bad session id" })); }
+    const r = await say(id, String(text || ""));
+    res.writeHead(r.status, { "content-type": "application/json" });
+    return res.end(JSON.stringify(r.body));
+  }
   if (path === "/api/sessions") {
     const body = JSON.stringify(await listSessions()); // build first: a throw here must not come after writeHead
     res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });

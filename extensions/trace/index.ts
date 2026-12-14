@@ -19,7 +19,8 @@
  */
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { createHash } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { createConnection, createServer as createNetServer, Server as NetServer, Socket } from "node:net";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -35,6 +36,43 @@ const PREVIEW_CHARS = 1500;
 const G = globalThis as any;
 function isRecording(): boolean { return ENABLED && G.__piTraceRecording === true; }
 function setRecording(on: boolean) { G.__piTraceRecording = on; }
+
+// ---------- inbound: let the viewer send a message to this pi instance ----------
+// One unix socket per recorded session, ~/.pi/traces/sock/<session>.sock, mode 0600. The viewer server
+// forwards POST /api/say to it. Only accepted while the agent is idle; the message then goes in exactly
+// as if typed (pi.sendUserMessage), so it lands in the context, starts a run, and is recorded like any turn.
+// NOTE: the viewer server has no authentication; on a LAN-exposed server this means anyone on that LAN
+// can send instructions to the agent. That is a deliberate choice for a trusted network.
+const SOCK_DIR = join(TRACE_DIR, "sock");
+let ctxNow: ExtensionContext | null = null; // kept from the last event; isIdle() is read at request time
+let piNow: ExtensionAPI | null = null; // the extension API, for sendUserMessage from the socket handler
+let idle = true;
+const sockets = new Map<string, NetServer>(); // sessionId → server
+
+function stateRec(): any { return { t: "state", idle, ts: now() }; }
+
+function listenSock(sessionKey: string) {
+  if (sockets.has(sessionKey)) return;
+  const path = join(SOCK_DIR, `${sessionKey}.sock`);
+  try { mkdirSync(SOCK_DIR, { recursive: true }); rmSync(path, { force: true }); } catch { return; }
+  const srv = createNetServer((sock: Socket) => {
+    let buf = "";
+    sock.on("data", (d) => { buf += d; if (buf.length > 1_000_000) sock.destroy(); });
+    sock.on("end", () => {
+      let text = "";
+      try { text = String(JSON.parse(buf).text || "").trim(); } catch {}
+      if (!text) { sock.end(JSON.stringify({ ok: false, error: "empty message" })); return; }
+      if (!idle || !ctxNow?.isIdle?.()) { sock.end(JSON.stringify({ ok: false, error: "agent is running" })); return; }
+      try { piNow!.sendUserMessage(text); sock.end(JSON.stringify({ ok: true })); } catch (e: any) { sock.end(JSON.stringify({ ok: false, error: String(e?.message || e) })); }
+    });
+    sock.on("error", () => {});
+  });
+  srv.on("error", () => { sockets.delete(sessionKey); });
+  srv.listen(path, () => { try { chmodSync(path, 0o600); } catch {} });
+  srv.unref?.();
+  sockets.set(sessionKey, srv);
+}
+function closeSocks() { for (const srv of sockets.values()) { try { srv.close(); } catch {} } sockets.clear(); try { rmSync(SOCK_DIR, { recursive: true, force: true }); } catch {} }
 
 // ---------- per-session recording state ----------
 let file = "";
@@ -117,21 +155,28 @@ function preview(result: any): string {
 
 // ---------- extension ----------
 export default function (pi: ExtensionAPI) {
+  piNow = pi;
 
-  pi.on("session_start", (_e, ctx) => {
+  pi.on("session_start", (e, ctx) => {
     // Which pi process records this, and — for a subagent's session — which session spawned it. Subagents
     // run in the same process as their parent (pi-subagents creates an in-memory child session whose header
     // carries parentSession), so pid groups the sessions of one pi instance and parent builds the tree.
     const h: any = ctx.sessionManager.getHeader?.();
+    ctxNow = ctx;
     init(ctx);
     write({ t: "session", id: sessionId, name: ctx.sessionManager.getSessionName(), cwd: ctx.cwd, ts: now(), model: modelStr(ctx), pid: process.pid, parent: sessionIdFromFile(h?.parentSession) });
+    // Only a top-level session of a recording instance takes input from the viewer; subagents do not.
+    if (isRecording() && !h?.parentSession) { listenSock(sessionId); write(stateRec()); }
   });
+  pi.on("session_shutdown", () => { if (sessionId) { const s = sockets.get(sessionId); if (s) { try { s.close(); } catch {} sockets.delete(sessionId); } } });
 
   pi.on("before_agent_start", (e, _ctx) => {
     nextRunMeta = { prompt: e.messageType === "user" ? e.prompt : undefined, sys: e.systemPrompt };
   });
 
   pi.on("agent_start", (_e, ctx) => {
+    ctxNow = ctx;
+    idle = false; write(stateRec());
     init(ctx);
     runCount++;
     run = { t: "run", id: `r${runCount}`, n: runCount, ts: now(), prompt: nextRunMeta?.prompt, sys: nextRunMeta?.sys };
@@ -195,6 +240,7 @@ export default function (pi: ExtensionAPI) {
     run = null;
     activeLlm = null;
     pendingLlm = null;
+    idle = true; write(stateRec());
   });
 
   pi.on("model_select", (_e, ctx) => write({ t: "model", model: modelStr(ctx) }));
@@ -220,6 +266,7 @@ export default function (pi: ExtensionAPI) {
           // viewer has a file to open, and start a fresh run counter from what is already on disk.
           init(ctx);
           if (!existsSync(file)) writeSessionRecord(ctx);
+          listenSock(sessionId); write(stateRec());
         }
         ctx.ui.notify(arg === "on" ? `Trace: recording this pi instance (pid ${process.pid}), subagents included` : "Trace: recording off for this pi instance", "info");
         return;
