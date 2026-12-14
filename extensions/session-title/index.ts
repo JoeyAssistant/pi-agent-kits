@@ -77,7 +77,10 @@ export default function (pi: ExtensionAPI) {
   async function nameSession(ctx: ExtensionContext, force = false): Promise<boolean> {
     const sm = ctx.sessionManager;
     if (sm.getSessionName()) { done = true; return true; }
-    if (busy || (!force && countUserTurns(ctx) < TURNS)) return false;
+    // A subagent session (pi-subagents creates it with a parentSession) gets one task and is done after a
+    // turn or two: it would never reach TURNS, so name it after its first settled turn.
+    const isChild = !!(ctx.sessionManager as any).getHeader?.()?.parentSession;
+    if (busy || (!force && countUserTurns(ctx) < (isChild ? 1 : TURNS))) return false;
 
     let model = ctx.model as any;
     if (MODEL) {

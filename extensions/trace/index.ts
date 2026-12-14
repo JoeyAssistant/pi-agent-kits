@@ -1,44 +1,40 @@
 /**
- * pi-trace: lightweight local trace viewer for pi sessions.
- * https://github.com/JoeyAssistant/pi-trace
+ * pi-trace recorder: records LLM calls (full input messages + output + usage + TTFT) and tool calls
+ * (args + result preview + duration) of a session to ~/.pi/traces/<session>.jsonl, for the
+ * standalone viewer in server.mjs.
  *
- * Records every LLM call (full input messages + output + usage + TTFT) and
- * tool call (args + result preview + duration) to ~/.pi/traces/<session>.jsonl,
- * then serves a single-page viewer at http://127.0.0.1:8787/<session>.
+ * Recording is OFF by default and per pi process: `/trace on` turns it on for this instance (and
+ * every session it runs, subagents included), `/trace off` turns it off. Nothing is persisted — a
+ * new pi process starts clean, so only the instances you choose carry the recording overhead.
  *
- * Install: pi install https://github.com/JoeyAssistant/pi-trace   then /reload
+ * The viewer is a separate process that this extension starts, stops and restarts on request:
+ *   /trace               start the viewer if needed and open the current session in it
+ *   /trace show          print that URL without opening a browser
+ *   /trace on | off      record / stop recording this pi instance
+ *   /trace start | stop | restart   viewer server lifecycle (restart after editing viewer.html)
  *
- * Usage:  /trace          open viewer for the current session
- *         /trace show     print the viewer URL for the current session (no browser)
- *         /trace off|on   stop / resume recording (persisted in ~/.pi/traces/.disabled)
- *         /trace stop     stop the viewer server
- *         /trace rm <id>  delete a recorded session's trace file (same as ✕ in the session list)
- *
- * The session list is a page in the viewer itself: "‹ sessions" in the page header.
- *
- * Env:    PI_TRACE=0            disable recording (and /trace on)
- *         PI_TRACE_DIR          trace dir (default ~/.pi/traces)
- *         PI_TRACE_PORT         viewer port (default 8787)
- *         PI_TRACE_HOST         bind address (default 127.0.0.1; 0.0.0.0 = LAN)
- *         PI_TRACE_TOKEN        if set, pages/requests must carry ?k=<token>
- *         PI_TRACE_IDLE_MIN     auto-close the viewer server after N idle minutes (default 30, 0 = never)
+ * Env:  PI_TRACE=0          never record, whatever /trace on says
+ *       PI_TRACE_DIR        trace dir (default ~/.pi/traces); also read by server.mjs
+ *       PI_TRACE_PORT ...   see server.mjs
  */
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { createHash } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { createServer } from "node:http";
-import { homedir, networkInterfaces } from "node:os";
+import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawn } from "node:child_process";
+import { baseUrl, isUp, sessionIdFromFile } from "./server.mjs";
 
 const ENABLED = process.env.PI_TRACE !== "0";
 const TRACE_DIR = process.env.PI_TRACE_DIR || join(homedir(), ".pi", "traces");
-const DISABLED_FLAG = join(TRACE_DIR, ".disabled"); // /trace off creates it, /trace on removes it
-let recording = ENABLED && !existsSync(DISABLED_FLAG);
-const PORT = Number(process.env.PI_TRACE_PORT || 8787);
-const HERE = dirname(fileURLToPath(import.meta.url));
 const PREVIEW_CHARS = 1500;
+
+// Recording state lives on globalThis on purpose: every extension instance in this pi process — the
+// main session's and each subagent's — sees the same flag, which is exactly "this pi instance records".
+const G = globalThis as any;
+function isRecording(): boolean { return ENABLED && G.__piTraceRecording === true; }
+function setRecording(on: boolean) { G.__piTraceRecording = on; }
 
 // ---------- per-session recording state ----------
 let file = "";
@@ -68,9 +64,8 @@ function init(ctx: ExtensionContext) {
   if (file && sessionId === id) return;
   sessionId = id;
   const safe = id.replace(/[^\w-]/g, "_");
-  mkdirSync(TRACE_DIR, { recursive: true });
   file = join(TRACE_DIR, `${safe}.jsonl`);
-  if (!existsSync(file)) return;
+  if (!isRecording() || !existsSync(file)) return;
   // Rebuild dedup set + counters so ids stay unique across /reload and resume.
   for (const line of readFileSync(file, "utf8").split("\n")) {
     if (!line) continue;
@@ -84,7 +79,7 @@ function init(ctx: ExtensionContext) {
 }
 
 function write(rec: any) {
-  if (!recording) return;
+  if (!isRecording()) return;
   appendFileSync(file, JSON.stringify(rec) + "\n");
 }
 
@@ -120,136 +115,16 @@ function preview(result: any): string {
   return s.length > PREVIEW_CHARS ? s.slice(0, PREVIEW_CHARS) + `\n… (+${s.length - PREVIEW_CHARS} chars)` : s;
 }
 
-// ---------- viewer server ----------
-const HOST = process.env.PI_TRACE_HOST || "127.0.0.1"; // set to 0.0.0.0 to allow other machines on the network
-const TOKEN = process.env.PI_TRACE_TOKEN || "";         // optional: requests must carry ?k=<token>
-const IDLE_MIN = Number(process.env.PI_TRACE_IDLE_MIN ?? 30); // auto-close after this many minutes without requests (0 = never)
-let server: any = null;
-let idleTimer: any = null;
-
-function safeId(p: string): string | null {
-  const m = p.match(/^\/([\w-]+)(\.jsonl)?$/);
-  return m ? m[1] : null;
-}
-
-// Parsed-per-file cache keyed by (size, mtime): the list page polls every 15 s and reads whole files
-// to find the last prompt, which would otherwise re-parse every trace on each poll.
-const listCache = new Map<string, { key: string; data: any }>();
-
-async function listSessions(): Promise<any[]> {
-  const { readdir, stat, readFile } = await import("node:fs/promises");
-  let names: string[] = [];
-  try {
-    names = (await readdir(TRACE_DIR)).filter((n) => n.endsWith(".jsonl"));
-  } catch {
-    return [];
-  }
-  const out = [];
-  for (const n of names) {
-    const p = join(TRACE_DIR, n);
-    const st = await stat(p);
-    const key = `${st.size}-${Math.floor(st.mtimeMs)}`;
-    const cached = listCache.get(n);
-    if (cached && cached.key === key) { out.push(cached.data); continue; }
-    const text = await readFile(p, "utf8"); // whole file: the last prompt and the run count live at the end
-    let prompt: string | undefined, lastPrompt: string | undefined, name: string | undefined, cwd: string | undefined, runs = 0;
-    for (const line of text.split("\n")) {
-      if (!line) continue;
-      let r; try { r = JSON.parse(line); } catch { continue; }
-      if (r.t === "session") { name = r.name; cwd = r.cwd; }
-      else if (r.t === "name") name = r.name;
-      else if (r.t === "run") { runs++; if (r.prompt) { prompt ??= r.prompt; lastPrompt = r.prompt; } }
-    }
-    const data = { id: n.slice(0, -6), name, cwd, runs, prompt, lastPrompt, mtime: st.mtimeMs, size: st.size };
-    listCache.set(n, { key, data });
-    out.push(data);
-  }
-  out.sort((a, b) => b.mtime - a.mtime);
-  return out;
-}
-
-function baseUrl(): string {
-  if (HOST === "127.0.0.1" || HOST === "localhost") return `http://127.0.0.1:${PORT}`;
-  // pick the first LAN IPv4 address for display
-  const lan = Object.values(networkInterfaces()).flat().find((i: any) => i && i.family === "IPv4" && !i.internal)?.address;
-  return `http://${lan || HOST}:${PORT}`;
-}
-
-function ensureServer(): Promise<void> {
-  return new Promise((resolve) => {
-    if (server) return resolve();
-    const s = createServer(async (req, res) => {
-      bumpIdle();
-      try {
-        const url = new URL(req.url || "/", "http://x");
-        if (TOKEN && url.searchParams.get("k") !== TOKEN) { res.writeHead(403); return res.end("forbidden"); }
-        const path = decodeURIComponent(url.pathname);
-        if (path === "/api/sessions") {
-          res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
-          return res.end(JSON.stringify(await listSessions()));
-        }
-        if (path === "/" || path === "/index.html") {
-          res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
-          return res.end(readFileSync(join(HERE, "viewer.html"), "utf8"));
-        }
-        const id = safeId(path);
-        if (!id) { res.writeHead(404); return res.end("not found"); }
-        if (path.endsWith(".jsonl")) {
-          const p = join(TRACE_DIR, `${id}.jsonl`);
-          if (req.method === "DELETE") {
-            // safeId() already restricts `id` to [\w-]+, so p cannot leave TRACE_DIR
-            const existed = existsSync(p);
-            if (existed) { rmSync(p); listCache.delete(`${id}.jsonl`); }
-            res.writeHead(existed ? 200 : 404, { "content-type": "application/json" });
-            return res.end(JSON.stringify({ ok: existed }));
-          }
-          if (!existsSync(p)) { res.writeHead(404); return res.end(""); }
-          const st = statSync(p);
-          const etag = `"${st.size}-${Math.floor(st.mtimeMs)}"`;
-          if (req.headers["if-none-match"] === etag) { res.writeHead(304, { etag }); return res.end(); }
-          res.writeHead(200, { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store", etag });
-          return res.end(readFileSync(p));
-        }
-        res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
-        res.end(readFileSync(join(HERE, "viewer.html"), "utf8"));
-      } catch (e: any) {
-        res.writeHead(500);
-        res.end(String(e?.stack || e));
-      }
-    });
-    s.on("error", (e: any) => { server = null; resolve(); }); // port busy: another pi process is serving; just open the browser
-    s.listen(PORT, HOST, () => { server = s; bumpIdle(); resolve(); });
-    s.unref(); // never keep the pi process alive just for the viewer
-  });
-}
-
-function bumpIdle() {
-  if (idleTimer) clearTimeout(idleTimer);
-  if (!IDLE_MIN) return;
-  idleTimer = setTimeout(closeServer, IDLE_MIN * 60_000);
-  idleTimer.unref?.();
-}
-
-function closeServer() {
-  if (idleTimer) { clearTimeout(idleTimer); idleTimer = null; }
-  if (!server) return;
-  try { server.close(); } catch {}
-  server = null;
-}
-
-function openBrowser(url: string) {
-  const cmd = process.platform === "darwin" ? "open" : process.platform === "win32" ? "cmd" : "xdg-open";
-  const args = process.platform === "win32" ? ["/c", "start", "", url] : [url];
-  spawn(cmd, args, { detached: true, stdio: "ignore" }).on("error", () => {}).unref();
-}
-
 // ---------- extension ----------
 export default function (pi: ExtensionAPI) {
-  recording = ENABLED && !existsSync(DISABLED_FLAG);
 
   pi.on("session_start", (_e, ctx) => {
+    // Which pi process records this, and — for a subagent's session — which session spawned it. Subagents
+    // run in the same process as their parent (pi-subagents creates an in-memory child session whose header
+    // carries parentSession), so pid groups the sessions of one pi instance and parent builds the tree.
+    const h: any = ctx.sessionManager.getHeader?.();
     init(ctx);
-    write({ t: "session", id: sessionId, name: ctx.sessionManager.getSessionName(), cwd: ctx.cwd, ts: now(), model: modelStr(ctx) });
+    write({ t: "session", id: sessionId, name: ctx.sessionManager.getSessionName(), cwd: ctx.cwd, ts: now(), model: modelStr(ctx), pid: process.pid, parent: sessionIdFromFile(h?.parentSession) });
   });
 
   pi.on("before_agent_start", (e, _ctx) => {
@@ -327,57 +202,80 @@ export default function (pi: ExtensionAPI) {
   // /name, /title, or an extension calling setSessionName(): keep the viewer header and session list in sync
   pi.on("session_info_changed", (e) => write({ t: "name", name: e.name ?? null }));
 
+  // ---------- /trace ----------
+  const SUB = ["show", "on", "off", "start", "stop", "restart"];
   pi.registerCommand("trace", {
-    description: "Trace viewer: /trace = open current session, /trace show = print viewer URL, /trace off|on = stop/resume recording, /trace stop = stop the viewer server, /trace rm <id> = delete a recorded session",
-    getArgumentCompletions: async (prefix) => {
-      // "rm <id>": once "rm" is typed, complete with the recorded sessions
-      const m = prefix.match(/^rm\s+(\S*)$/);
-      if (m) {
-        const list = await listSessions();
-        return list.filter((s) => s.id.startsWith(m[1])).map((s) => ({ value: s.id, label: `${s.id.slice(0, 8)}  ${(s.name || s.lastPrompt || "").replace(/\s+/g, " ").slice(0, 50)}` }));
-      }
-      return ["show", "off", "on", "stop", "rm"].filter((s) => s.startsWith(prefix)).map((s) => ({ value: s, label: s }));
-    },
+    description: "Trace: /trace = open current session in the viewer (starts it if needed) · on|off = record this pi instance · start|stop|restart = viewer server · show = URL",
+    getArgumentCompletions: (prefix) => SUB.filter((s) => s.startsWith(prefix)).map((s) => ({ value: s, label: s })),
     handler: async (args, ctx) => {
       const arg = args.trim();
-      if (arg === "off" || arg === "on") {
+      const flag = () => (isRecording() ? "" : " · recording is off (/trace on)");
+
+      if (arg === "on" || arg === "off") {
+        if (arg === "on" && !ENABLED) { ctx.ui.notify("Trace: PI_TRACE=0 forbids recording", "error"); return; }
+        setRecording(arg === "on");
         mkdirSync(TRACE_DIR, { recursive: true });
-        if (arg === "off") writeFileSync(DISABLED_FLAG, String(Date.now()));
-        else rmSync(DISABLED_FLAG, { force: true });
-        recording = ENABLED && arg === "on";
-        ctx.ui.notify(recording ? "Trace: recording on" : "Trace: recording off (applies to all sessions)", "info");
+        if (arg === "on") {
+          // The session record is written on session_start, which already happened while off: write it now so the
+          // viewer has a file to open, and start a fresh run counter from what is already on disk.
+          init(ctx);
+          if (!existsSync(file)) writeSessionRecord(ctx);
+        }
+        ctx.ui.notify(arg === "on" ? `Trace: recording this pi instance (pid ${process.pid}), subagents included` : "Trace: recording off for this pi instance", "info");
         return;
       }
-      if (arg === "stop") {
-        const was = !!server;
-        closeServer();
-        ctx.ui.notify(was ? `Trace: viewer server stopped (port ${PORT})` : "Trace: viewer server was not running", "info");
+
+      if (arg === "start" || arg === "stop" || arg === "restart") {
+        if (arg !== "start") await stopServer();
+        if (arg !== "stop") {
+          const ok = await startServer();
+          if (!ok) { ctx.ui.notify(`Trace: viewer failed to start on ${baseUrl()}`, "error"); return; }
+        }
+        const up = await isUp();
+        ctx.ui.notify(arg === "stop" ? (up ? "Trace: viewer still answering — is another one running?" : "Trace: viewer stopped") : `Trace: viewer ${arg === "restart" ? "restarted" : "started"} on ${baseUrl()} (pid ${up?.pid})`, arg === "stop" && up ? "warning" : "info");
         return;
       }
-      if (arg.startsWith("rm")) {
-        const id = arg.slice(2).trim();
-        if (!id) { ctx.ui.notify("Trace: usage /trace rm <session-id>  (Tab completes the list)", "warning"); return; }
-        if (!/^[\w-]+$/.test(id)) { ctx.ui.notify(`Trace: invalid session id "${id}"`, "error"); return; }
-        const p = join(TRACE_DIR, `${id}.jsonl`);
-        if (!existsSync(p)) { ctx.ui.notify(`Trace: no recording for ${id}`, "warning"); return; }
-        rmSync(p);
-        listCache.delete(`${id}.jsonl`);
-        ctx.ui.notify(`Trace: deleted recording ${id}`, "info");
-        return;
-      }
-      init(ctx);
-      await ensureServer();
+
+      // /trace and /trace show: make sure the viewer is up, then point at the current session
+      if (!(await isUp()) && !(await startServer())) { ctx.ui.notify(`Trace: could not start the viewer on ${baseUrl()}`, "error"); return; }
       const base = baseUrl();
       const k = TOKEN ? `?k=${TOKEN}` : "";
-      const target = !sessionId ? `${base}/${k}` : `${base}/${sessionId.replace(/[^\w-]/g, "_")}${k}`;
-      if (arg === "show") {
-        // Port busy usually means another pi process is already serving the same trace dir,
-        // so the URL is valid either way — print it, never hide it behind an error.
-        ctx.ui.notify(`Trace: ${target}${server ? "" : " (server not started here — another pi process is likely serving it)"}${recording ? "" : " · recording is off"}`, "info");
-        return; // show only: no openBrowser(), no new tab
-      }
+      const target = `${base}/${sessionId.replace(/[^\w-]/g, "_")}${k}`;
+      if (arg === "show") { ctx.ui.notify(`Trace: ${target}${flag()}`, "info"); return; }
       openBrowser(target);
-      ctx.ui.notify(`Trace: ${server ? target : "could not start server on " + HOST + ":" + PORT + " (port busy?) — opening anyway"}${recording ? "" : " · recording is off"}`, "info");
+      ctx.ui.notify(`Trace: ${target}${flag()}`, "info");
     },
   });
+
+  function writeSessionRecord(ctx: ExtensionContext) {
+    const h: any = ctx.sessionManager.getHeader?.();
+    write({ t: "session", id: sessionId, name: ctx.sessionManager.getSessionName(), cwd: ctx.cwd, ts: now(), model: modelStr(ctx), pid: process.pid, parent: sessionIdFromFile(h?.parentSession) });
+  }
+}
+
+// ---------- viewer process control (server.mjs is a separate, detached process) ----------
+const SERVER = join(dirname(fileURLToPath(import.meta.url)), "server.mjs");
+const TOKEN = process.env.PI_TRACE_TOKEN || "";
+
+async function startServer(): Promise<boolean> {
+  if (await isUp()) return true;
+  const code = await new Promise<number | null>((resolve) => {
+    const c = spawn(process.execPath, [SERVER, "--detach"], { stdio: "ignore", detached: true }).on("exit", (c) => resolve(c)).on("error", () => resolve(null));
+    c.unref();
+  });
+  return (await isUp()) != null;
+}
+
+async function stopServer(): Promise<boolean> {
+  const h = await isUp();
+  if (!h) return true;
+  try { process.kill(h.pid, "SIGTERM"); } catch { return false; }
+  for (let i = 0; i < 20 && (await isUp()); i++) await new Promise((r) => setTimeout(r, 100));
+  return !(await isUp());
+}
+
+function openBrowser(url: string) {
+  const cmd = process.platform === "darwin" ? "open" : process.platform === "win32" ? "cmd" : "xdg-open";
+  const args = process.platform === "win32" ? ["/c", "start", "", url] : [url];
+  spawn(cmd, args, { detached: true, stdio: "ignore" }).on("error", () => {}).unref();
 }
