@@ -2,7 +2,7 @@
 
 Zero-dependency local trace viewer for the [pi](https://pi.dev) coding agent.
 
-Records every LLM call and tool call of a session — the exact messages the model saw, what it said, how long each step took, tokens and cost — and shows it in one page in your browser. Built for the moment you think *"why did the agent do that?"*.
+Records (when you turn it on) every LLM call and tool call of a session — the exact messages the model saw, what it said, how long each step took, tokens and cost — and shows it in one page in your browser. Built for the moment you think *"why did the agent do that?"*.
 
 ![screenshot](screenshot.png)
 
@@ -26,9 +26,8 @@ If `git clone` over HTTPS to github.com is slow on your network, retry: pi re-at
 | `/trace show` | Print the viewer URL for the current session without opening a browser (starts the server if needed) |
 | `/trace off` / `/trace on` | Stop / resume recording (persisted across sessions) |
 | `/trace stop` | Stop the viewer server |
-| `/trace rm <id>` | Delete a recorded session's trace file (Tab completes the ids) |
 
-In the page: `Space` pauses/resumes auto-refresh, `R` refreshes now, hover any ⓘ for a metric definition. Click **‹ sessions** in the header to switch to another recorded session; the list shows each session's first and last prompt, and **✕** deletes a recording (click twice to confirm). A session that is still being recorded can be deleted too — pi recreates the file on its next write, keeping only what comes after. The page polls every second while the agent is running, every 15 s when idle, and not at all while the tab is hidden.
+In the page: `Space` pauses/resumes auto-refresh, `R` refreshes now, hover any ⓘ for a metric definition. Click **‹ sessions** in the header to switch to another recorded session. The list groups recordings by the pi process that wrote them (live processes first, with a green dot) and indents a subagent's recording under the session that spawned it, under the name pi-subagents gave it (`<agent>: <task>`). **✕** deletes a recording at once, taking its subagent recordings with it; the checkbox in the header selects everything; **delete selected** removes the selection at once. A session that is still being recorded can be deleted too — pi recreates the file on its next write, keeping only what comes after. The page polls every second while the agent is running and every 3 s when idle (cheap: a 304 unless the file changed), and not at all while the tab is hidden.
 
 Long sessions (hundreds of runs) stay fast because the summary, chart and timeline are computed from the whole trace but the conversation flow only builds DOM for the runs on screen, and a call's **context sent to the model** panel is built when you open it.
 
@@ -45,12 +44,12 @@ All via environment variables:
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `PI_TRACE` | `1` | `0` disables recording entirely |
+| `PI_TRACE` | `1` | `0` forbids recording even after `/trace on` |
 | `PI_TRACE_DIR` | `~/.pi/traces` | Where the `.jsonl` files go |
 | `PI_TRACE_PORT` | `8787` | Viewer port |
 | `PI_TRACE_HOST` | `127.0.0.1` | `0.0.0.0` to allow other machines on the network |
 | `PI_TRACE_TOKEN` | – | If set, every request must carry `?k=<token>` |
-| `PI_TRACE_IDLE_MIN` | `30` | Auto-close the viewer server after N minutes without requests (`0` = never) |
+| `PI_TRACE_IDLE_MIN` | `0` | Exit the viewer after N idle minutes (`0` = never; it is independent of pi now) |
 
 ## Privacy
 
@@ -60,7 +59,7 @@ The viewer server binds to localhost only and has no authentication. If you expo
 
 ## How it works
 
-Two files, no dependencies. `extensions/trace/index.ts` subscribes to pi's extension events and appends one JSON line per event; messages are deduplicated by content hash so long sessions don't grow quadratically. `/trace` starts a small static HTTP server inside the pi process and opens the page, which fetches the JSONL and renders it. The server is `unref()`'d so it never keeps pi alive, and it closes itself after 30 idle minutes.
+Three files, no dependencies. `index.ts` is the recorder: it subscribes to pi's extension events and appends one JSON line per event (messages are deduplicated by content hash so long sessions don't grow quadratically) and offers the `/trace` command. `server.mjs` is the viewer: a standalone node process that serves the trace files and `viewer.html`, which it reads from disk on every request. The two share nothing but the trace directory, so the viewer can be started, stopped, restarted and edited independently of any pi process; any number of pi instances share one viewer, and each decides on its own whether to record.
 
 ## License
 
