@@ -24,6 +24,7 @@ If `git clone` over HTTPS to github.com is slow on your network, retry: pi re-at
 |---|---|
 | `/trace` | Open the viewer for the current session in your browser |
 | `/trace show` | Print the viewer URL for the current session without opening a browser (starts the server if needed) |
+| (page) message bar | On a live session's page, type a message and press Enter: it goes to that pi instance exactly as if typed in its terminal, and only while that agent is idle (the bar is disabled while a run is in progress). Plain text only — no slash commands. |
 | `/trace off` / `/trace on` | Stop / resume recording (persisted across sessions) |
 | `/trace stop` | Stop the viewer server |
 
@@ -55,7 +56,7 @@ All via environment variables:
 
 Trace files contain everything the model saw: your prompts, file contents read by tools, command output. Treat `~/.pi/traces` accordingly — don't commit it, don't sync it, delete it when you no longer need it (`rm ~/.pi/traces/*.jsonl`).
 
-The viewer server binds to localhost only and has no authentication. If you expose it with `PI_TRACE_HOST=0.0.0.0`, set `PI_TRACE_TOKEN` as well.
+The viewer server binds to localhost only and has no authentication. If you expose it with `PI_TRACE_HOST=0.0.0.0`, everyone on that network can read your traces **and send instructions to your agent through the message bar**; set `PI_TRACE_TOKEN` unless that network is fully trusted. The bar itself reaches pi through a unix socket in `~/.pi/traces/sock/` (mode 0600), so it never leaves the machine pi runs on.
 
 ## How it works
 
