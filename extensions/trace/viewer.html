@@ -162,11 +162,16 @@
   tr.selected td { background:#ffffff08; }
   .toolbar { display:flex; gap:14px; align-items:center; margin:0 0 6px; font-size:12px; }
   button.x:disabled { opacity:.4; cursor:default; }
-  /* message bar: send a message to the pi instance that recorded this session (only while it is idle) */
-  #say { position:sticky; bottom:0; z-index:5; display:flex; gap:8px; padding:10px 20px; background:var(--bg); border-top:1px solid var(--bd); }
-  #say textarea { flex:1; resize:none; height:40px; max-height:160px; background:var(--card); color:var(--fg); border:1px solid var(--bd); border-radius:6px; padding:8px 10px; font:14px/1.4 inherit; }
+  /* message bar: sits at the top of the conversation flow, right under the newest run — the page is
+     newest-first, so that is where you are looking when the agent has just replied. Send to the pi
+     instance that recorded this session; only while it is idle. */
+  #say { display:flex; gap:8px; align-items:flex-end; padding:8px 10px; margin:0 0 10px; background:var(--card); border:1px solid var(--bd); border-radius:8px; }
+  #say[hidden] { display:none; }
+  #say textarea { flex:1; resize:none; height:40px; max-height:160px; background:var(--bg); color:var(--fg); border:1px solid var(--bd); border-radius:6px; padding:8px 10px; font:14px/1.4 inherit; }
   #say textarea:focus { outline:none; border-color:var(--acc); }
-  #say button { padding:0 16px; }
+  #say textarea:disabled { opacity:.5; }
+  #say button { padding:0 16px; height:40px; }
+  #say .hint { font-size:11px; color:var(--dim); white-space:nowrap; align-self:center; }
   #say .hint { position:absolute; top:-20px; left:20px; font-size:11px; color:var(--dim); }
   .empty { color:var(--dim); padding:40px; text-align:center; }
   .load-more { padding:6px 0 10px; text-align:center; color:var(--dim); font-size:12px; }
@@ -194,12 +199,11 @@
   </span>
 </header>
 <main id="main"><div class="empty">loading…</div></main>
-<div id="say" hidden><span class="hint"></span><textarea id="say-text" placeholder="Message this pi instance…  (Enter to send, Shift+Enter for a newline)"></textarea><button id="say-send">send</button></div>
 <script>
 const PAGE = 10; // runs rendered at a time; "load earlier" adds another PAGE
 // Panels below the summary that are switched off for now; flip to bring them back.
 const SHOW_SPARK = false, SHOW_TIMELINE = false;
-const S = { recs:'', msgs:new Map(), runs:new Map(), runOrder:[], llms:new Map(), llmOrder:[], tools:new Map(), meta:{}, model:null, first:Infinity, last:0, open:new Set(), shut:new Set(), paused:false, live:false, limit:PAGE, tlFocus:'', turnDesc:true, idle:null, sock:false };
+const S = { recs:'', msgs:new Map(), runs:new Map(), runOrder:[], llms:new Map(), llmOrder:[], tools:new Map(), meta:{}, model:null, first:Infinity, last:0, open:new Set(), shut:new Set(), paused:false, live:false, limit:PAGE, tlFocus:'', turnDesc:true, idle:null, sock:false, draft:'' };
 function toggleTurnOrder(){ S.turnDesc = !S.turnDesc; render(); const h = document.querySelector('.flow-h'); if (h) h.scrollIntoView({ block: 'start' }); }
 window.toggleTurnOrder = toggleTurnOrder;
 const $ = (s, el=document) => el.querySelector(s);
@@ -565,12 +569,16 @@ function render(){
   document.title = S.meta.name ? `${S.meta.name} · pi trace` : 'pi trace';
   setStatus();
   const sc = window.scrollY, inner = saveScroll();
-  $('#main').innerHTML = (S.runOrder.length ? renderSummary(st) + (SHOW_SPARK ? renderSpark() : '') + (SHOW_TIMELINE ? renderTimeline() : '') + `<div class="panel"><h3 class="flow-h">conversation flow <button class="ord" onclick="toggleTurnOrder()" title="Order of turns inside a run">turns: ${S.turnDesc ? 'newest' : 'oldest'} first ⇅</button></h3>${renderRuns(q)}</div>` : '<div class="empty">No runs recorded yet in this session.</div>');
+  const sayEl = $('#say-text'), sayFocused = sayEl && document.activeElement === sayEl, sayCaret = sayFocused ? sayEl.selectionStart : null;
+  $('#main').innerHTML = (S.runOrder.length ? renderSummary(st) + (SHOW_SPARK ? renderSpark() : '') + (SHOW_TIMELINE ? renderTimeline() : '') + `<div class="panel"><h3 class="flow-h">conversation flow <button class="ord" onclick="toggleTurnOrder()" title="Order of turns inside a run">turns: ${S.turnDesc ? 'newest' : 'oldest'} first ⇅</button></h3><div id="say" hidden><textarea id="say-text" placeholder="Message this pi instance…  (Enter to send, Shift+Enter for a newline)"></textarea><button id="say-send">send</button><span class="hint"></span></div>${renderRuns(q)}</div>` : '<div class="empty">No runs recorded yet in this session.</div>');
   window.scrollTo(0, sc);
   // innerHTML rebuilds every node, so panels the user had opened would come back closed on each
   // poll. renderLlm restores the open class; rebuild their bodies here (only the opened ones).
   for (const k of S.open) if (k.startsWith('inp:')) toggleCtx(k, true);
   restoreScroll(inner);
+  // The message bar is rebuilt with the flow: put the draft and the caret back if the user was typing there.
+  syncSayBar(); // must come first: focusing a hidden textarea does nothing
+  { const t = $('#say-text'); if (t && S.draft) t.value = S.draft; if (sayFocused && t && !t.disabled) { t.focus(); try { t.setSelectionRange(sayCaret, sayCaret); } catch {} } }
 }
 const QS = location.search; // carries ?k=<token> when the server requires it
 let etag = null, timer = null, failCount = 0;
@@ -586,24 +594,27 @@ function syncSayBar(){
   bar.hidden = !live;
   const ta = $('#say-text'), btn = $('#say-send'), hint = bar.querySelector('.hint');
   const running = live && !idle;
+  if (S.draft && !ta.value) ta.value = S.draft;
   ta.disabled = running; btn.disabled = running || !ta.value.trim();
   hint.textContent = !live ? '' : idle ? 'agent is waiting for input' : 'agent is running — sending is disabled until it settles';
   hint.style.color = idle ? 'var(--ok)' : 'var(--warn)';
 }
 async function saySend(){
   const ta = $('#say-text'), text = ta.value.trim(); if (!text) return;
+  S.draft = '';
   const btn = $('#say-send'); btn.disabled = true; btn.textContent = 'sending…';
   try {
     const r = await fetch(`/api/say${QS}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: sessionId, text }) });
     const j = await r.json().catch(() => ({}));
     if (!r.ok || !j.ok) { alert(j.error || `HTTP ${r.status}`); btn.textContent = 'send'; btn.disabled = false; return; }
-    ta.value = ''; btn.textContent = 'sent'; setTimeout(() => { btn.textContent = 'send'; }, 1200);
+    ta.value = ''; btn.textContent = 'sent'; setTimeout(() => { const b2 = $('#say-send'); if (b2) b2.textContent = 'send'; }, 1200);
   } catch (e) { alert('viewer server not reachable'); btn.textContent = 'send'; btn.disabled = false; }
 }
 window.saySend = saySend;
-$('#say-send').addEventListener('click', saySend);
-$('#say-text').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.metaKey && !e.ctrlKey) { e.preventDefault(); if (!$('#say-text').disabled) saySend(); } });
-$('#say-text').addEventListener('input', () => { $('#say-send').disabled = $('#say-text').disabled || !$('#say-text').value.trim(); });
+// The bar is rebuilt on every render (it lives inside the flow panel), so its events are delegated.
+document.addEventListener('click', e => { if (e.target.closest && e.target.closest('#say-send')) saySend(); });
+document.addEventListener('keydown', e => { if (e.target.id === 'say-text' && e.key === 'Enter' && !e.shiftKey && !e.metaKey && !e.ctrlKey) { e.preventDefault(); if (!e.target.disabled) saySend(); } });
+document.addEventListener('input', e => { if (e.target.id === 'say-text') { S.draft = e.target.value; const b = $('#say-send'); if (b) b.disabled = e.target.disabled || !e.target.value.trim(); } });
 const setStatus = () => { $('#status').textContent = (S.paused ? 'paused' : document.hidden ? 'hidden tab — not polling' : S.live ? `● live · polling every ${LIVE_MS / 1000}s` : `idle · polling every ${IDLE_MS / 1000}s · ${fmtTime(S.first)}–${fmtTime(S.last)}`) + (dirty ? ' · update deferred while you select' : ''); };
 // Rebuilding the DOM would drop a text selection (and the scroll position of inner boxes), so a
 // refresh is deferred while the pointer is down or something is selected; it runs as soon as that ends.
