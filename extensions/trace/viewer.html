@@ -194,7 +194,6 @@
   <span class="btns">
     <button id="collapse" title="Collapse every run, turn and block">collapse all</button>
     <button id="refresh" title="Fetch now (R)">refresh now</button>
-    <button id="pause" title="Pause / resume automatic refresh (Space)">pause</button>
   </span>
 </header>
 <main id="main"><div class="empty">loading…</div></main>
@@ -202,7 +201,7 @@
 const PAGE = 10; // runs rendered at a time; "load earlier" adds another PAGE
 // Panels below the summary that are switched off for now; flip to bring them back.
 const SHOW_SPARK = false, SHOW_TIMELINE = false;
-const S = { recs:'', msgs:new Map(), runs:new Map(), runOrder:[], llms:new Map(), llmOrder:[], tools:new Map(), meta:{}, model:null, first:Infinity, last:0, open:new Set(), shut:new Set(), paused:false, live:false, limit:PAGE, tlFocus:'', turnDesc:true, idle:null, sock:false, draft:'' };
+const S = { recs:'', msgs:new Map(), runs:new Map(), runOrder:[], llms:new Map(), llmOrder:[], tools:new Map(), meta:{}, model:null, first:Infinity, last:0, open:new Set(), shut:new Set(), live:false, limit:PAGE, tlFocus:'', turnDesc:true, idle:null, sock:false, draft:'' };
 function toggleTurnOrder(){ S.turnDesc = !S.turnDesc; render(); const h = document.querySelector('.flow-h'); if (h) h.scrollIntoView({ block: 'start' }); }
 window.toggleTurnOrder = toggleTurnOrder;
 const $ = (s, el=document) => el.querySelector(s);
@@ -619,7 +618,7 @@ window.saySend = saySend;
 document.addEventListener('click', e => { if (e.target.closest && e.target.closest('#say-send')) saySend(); });
 document.addEventListener('keydown', e => { if (e.target.id === 'say-text' && e.key === 'Enter' && !e.shiftKey && !e.metaKey && !e.ctrlKey) { e.preventDefault(); if (!e.target.disabled) saySend(); } });
 document.addEventListener('input', e => { if (e.target.id === 'say-text') { S.draft = e.target.value; const b = $('#say-send'); if (b) b.disabled = e.target.disabled || !e.target.value.trim(); } });
-const setStatus = () => { $('#status').textContent = (S.paused ? 'paused' : document.hidden ? 'hidden tab — not polling' : S.live ? `● live · polling every ${LIVE_MS / 1000}s` : `idle · polling every ${IDLE_MS / 1000}s · ${fmtTime(S.first)}–${fmtTime(S.last)}`) + (dirty ? ' · update deferred while you select' : ''); };
+const setStatus = () => { $('#status').textContent = (document.hidden ? 'hidden tab — not polling' : S.live ? `● live · polling every ${LIVE_MS / 1000}s` : `idle · polling every ${IDLE_MS / 1000}s · ${fmtTime(S.first)}–${fmtTime(S.last)}`) + (dirty ? ' · update deferred while you select' : ''); };
 // Rebuilding the DOM would drop a text selection (and the scroll position of inner boxes), so a
 // refresh is deferred while the pointer is down or something is selected; it runs as soon as that ends.
 let dirty = false, pointerDown = false;
@@ -628,7 +627,7 @@ document.addEventListener('pointerup', () => { pointerDown = false; if (dirty) {
 document.addEventListener('selectionchange', () => { if (dirty && !interacting()) { dirty = false; render(); } });
 const interacting = () => pointerDown || (getSelection && String(getSelection()).length > 0);
 async function load(){
-  if (S.paused || document.hidden) { setStatus(); return; }
+  if (document.hidden) { setStatus(); return; }
   try {
     const r = await fetch(`/${sessionId}.jsonl${QS}`, { cache: 'no-store', headers: etag ? { 'If-None-Match': etag } : {} });
     if (r.status === 304) { failCount = 0; return; }
@@ -651,7 +650,7 @@ function schedule(){
 const sel = new Set(); // checked session ids
 let indexList = []; // sessions shown on the index page, for select-all
 async function renderIndex(){
-  if (S.paused || document.hidden) return;
+  if (document.hidden) return;
   // only the title span is rewritten: the header's buttons keep their listeners
   $('#h-title').innerHTML = '<span class="title">pi trace · sessions</span><span class="dim">~/.pi/traces</span>';
   let list; try { list = await (await fetch(`/api/sessions${QS}`)).json(); } catch { $('#main').innerHTML = '<div class="empty">⚠ viewer server not reachable — run /trace in pi to restart it</div>'; return; }
@@ -723,11 +722,10 @@ document.addEventListener('click', e => {
   const g = e.target.closest('[data-goto]'); if (g) { const el = $('#card-' + g.dataset.goto); if (el) { el.scrollIntoView({ behavior: 'smooth', block: 'center' }); el.classList.add('flash'); setTimeout(() => el.classList.remove('flash'), 1200); } }
   const gr = e.target.closest('[data-goto-r]'); if (gr) { const el = $('#card-' + gr.dataset.gotoR); if (el) { el.classList.add('open'); el.scrollIntoView({ behavior: 'smooth', block: 'start' }); } }
 });
-document.addEventListener('visibilitychange', () => { if (!document.hidden && !S.paused) load().then(schedule); else setStatus(); });
-document.addEventListener('keydown', e => { if (e.target.tagName === 'INPUT') return; if (e.key === ' ') { e.preventDefault(); $('#pause').click(); } else if (e.key === 'r' || e.key === 'R') $('#refresh').click(); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) load().then(schedule); else setStatus(); });
+document.addEventListener('keydown', e => { if (e.target.tagName === 'INPUT') return; if (e.key === 'r' || e.key === 'R') $('#refresh').click(); });
 $('#q').addEventListener('input', () => { if (sessionId) render(); });
 $('#collapse').addEventListener('click', () => { S.collapsed = !S.collapsed; S.open.clear(); $('#collapse').textContent = S.collapsed ? 'expand all' : 'collapse all'; render(); });
-$('#pause').addEventListener('click', () => { S.paused = !S.paused; $('#pause').textContent = S.paused ? 'resume' : 'pause'; setStatus(); if (!S.paused) { if (sessionId) load().then(schedule); else renderIndex(); } });
 $('#refresh').addEventListener('click', () => { failCount = 0; if (sessionId) load().then(schedule); else renderIndex(); });
 async function syncSock(){ try { const list = await (await fetch(`/api/sessions${QS}`)).json(); const me = list.find(s => s.id === sessionId); S.sock = !!(me && me.sock && me.live); if (me && S.idle == null) S.idle = me.idle; syncSayBar(); } catch {} }
 if (sessionId) { const a = $('#h-list'); a.href = '/' + QS; a.hidden = false; syncSock(); load().then(schedule); setInterval(setStatus, 1000); setInterval(syncSock, 5000); } else { renderIndex(); timer = setInterval(renderIndex, IDLE_MS); }
