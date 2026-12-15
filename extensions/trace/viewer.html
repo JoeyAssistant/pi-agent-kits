@@ -162,10 +162,9 @@
   tr.selected td { background:#ffffff08; }
   .toolbar { display:flex; gap:14px; align-items:center; margin:0 0 6px; font-size:12px; }
   button.x:disabled { opacity:.4; cursor:default; }
-  /* message bar: sits at the top of the conversation flow, right under the newest run — the page is
-     newest-first, so that is where you are looking when the agent has just replied. Send to the pi
-     instance that recorded this session; only while it is idle. */
-  #say { display:flex; gap:8px; align-items:flex-end; padding:8px 10px; margin:0 0 10px; background:var(--card); border:1px solid var(--bd); border-radius:8px; }
+  /* message bar: right under the newest turn of the newest run, aligned with the turn cards. Send to the
+     pi instance that recorded this session; only while it is idle. */
+  #say { display:flex; gap:8px; align-items:center; padding:8px 10px; margin:6px 0 4px 16px; background:var(--card); border:1px solid var(--bd); border-radius:8px; }
   #say[hidden] { display:none; }
   #say textarea { flex:1; resize:none; height:40px; max-height:160px; background:var(--bg); color:var(--fg); border:1px solid var(--bd); border-radius:6px; padding:8px 10px; font:14px/1.4 inherit; }
   #say textarea:focus { outline:none; border-color:var(--acc); }
@@ -500,6 +499,7 @@ window.toggleCtx = toggleCtx;
 function unchHtml(ids){ const k = 'unch:' + ids[0]; return `<div class="unch ${S.open.has(k) ? 'open' : ''}" data-k="${k}"><div class="h" onclick="toggle('${k}')">${ARR}… ${ids.length} unchanged messages from earlier in the conversation</div><div class="body">${ids.map(id => ctxMsgHtml(id, S.msgs.get(id), false)).join('')}</div></div>`; }
 function ctxMsgHtml(id, m, isNew, i){ const k = 'msg:' + id + ':' + i, open = S.open.has(k); return `<div class="msg ${isNew ? 'new' : ''} ${open ? 'open' : ''}" data-k="${k}"><div class="mh" onclick="toggle('${k}')">${ARR}${roleLabel(m)}<span class="prev">${esc(msgPrev(m))}</span></div><div class="full">${msgFull(m)}</div></div>`; }
 
+const SAY_BAR = '<div id="say" hidden><textarea id="say-text" placeholder="Message this pi instance…  (Enter to send, Shift+Enter for a newline)"></textarea><button id="say-send">send</button><span class="hint"></span></div>';
 // Only the most recent S.limit runs are rendered, newest first; "load earlier" extends the window.
 // Summary, spark and timeline are cheap aggregates and always cover every run. A filter bypasses
 // paging so old runs stay searchable.
@@ -507,11 +507,11 @@ function renderRuns(q){
   const total = S.runOrder.length;
   const list = q ? S.runOrder.slice().reverse() : S.runOrder.slice(Math.max(0, total - S.limit)).reverse();
   const more = !q && total > S.limit ? `<div class="load-more"><button onclick="loadEarlier()">load ${Math.min(PAGE, total - S.limit)} earlier runs</button> <span>showing the latest ${S.limit} of ${total} runs, newest first</span></div>` : '';
-  return more + list.map(run => renderRun(run, q)).join('');
+  return more + list.map((run, i) => renderRun(run, q, i === 0 && !q)).join(''); // no bar while filtering
 }
 function loadEarlier(){ S.limit += PAGE; render(); }
 window.loadEarlier = loadEarlier;
-function renderRun(run, q){
+function renderRun(run, q, withBar = false){
     const ri = run.idx;
     const k = 'run:' + run.id, open = S.open.has(k) || !S.collapsed;
     const prevSys = ri > 0 ? S.runOrder[ri - 1].sys : undefined;
@@ -519,7 +519,11 @@ function renderRun(run, q){
     const sk = 'sys:' + run.id;
     // turns inside a run: newest first by default (what you want while the agent is working), oldest
     // first for reading a run front to back. S.turnDesc is toggled from the flow panel header.
-    const items = (S.turnDesc ? run.items.slice().reverse() : run.items).map(l => renderLlm(l, l.idx, q)).join('');
+    const cards = (S.turnDesc ? run.items.slice().reverse() : run.items).map(l => renderLlm(l, l.idx, q));
+    // The message bar goes right under the newest turn of the newest run — where your eyes are when the
+    // agent has just replied. (With turns newest-first that is after the first card; oldest-first, after the last.)
+    const at = S.turnDesc ? 1 : cards.length;
+    const items = (withBar && cards.length ? [...cards.slice(0, at), SAY_BAR, ...cards.slice(at)] : cards).join('');
     const tok = run.items.reduce((a, l) => a + (ctxTokens(l.usage) || 0), 0), outT = run.items.reduce((a, l) => a + (l.usage ? l.usage.output : 0), 0);
     const cost = run.items.reduce((a, l) => a + (l.usage && l.usage.cost ? l.usage.cost.total : 0), 0);
     const tools = [...S.tools.values()].filter(t => run.items.some(l => l.id === t.llm));
@@ -570,7 +574,7 @@ function render(){
   setStatus();
   const sc = window.scrollY, inner = saveScroll();
   const sayEl = $('#say-text'), sayFocused = sayEl && document.activeElement === sayEl, sayCaret = sayFocused ? sayEl.selectionStart : null;
-  $('#main').innerHTML = (S.runOrder.length ? renderSummary(st) + (SHOW_SPARK ? renderSpark() : '') + (SHOW_TIMELINE ? renderTimeline() : '') + `<div class="panel"><h3 class="flow-h">conversation flow <button class="ord" onclick="toggleTurnOrder()" title="Order of turns inside a run">turns: ${S.turnDesc ? 'newest' : 'oldest'} first ⇅</button></h3><div id="say" hidden><textarea id="say-text" placeholder="Message this pi instance…  (Enter to send, Shift+Enter for a newline)"></textarea><button id="say-send">send</button><span class="hint"></span></div>${renderRuns(q)}</div>` : '<div class="empty">No runs recorded yet in this session.</div>');
+  $('#main').innerHTML = (S.runOrder.length ? renderSummary(st) + (SHOW_SPARK ? renderSpark() : '') + (SHOW_TIMELINE ? renderTimeline() : '') + `<div class="panel"><h3 class="flow-h">conversation flow <button class="ord" onclick="toggleTurnOrder()" title="Order of turns inside a run">turns: ${S.turnDesc ? 'newest' : 'oldest'} first ⇅</button></h3>${renderRuns(q)}</div>` : '<div class="empty">No runs recorded yet in this session.</div>');
   window.scrollTo(0, sc);
   // innerHTML rebuilds every node, so panels the user had opened would come back closed on each
   // poll. renderLlm restores the open class; rebuild their bodies here (only the opened ones).
