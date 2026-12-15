@@ -16,6 +16,29 @@
   header input[type=search] { background:var(--card); color:var(--fg); border:1px solid var(--bd); border-radius:6px; padding:5px 10px; width:220px; flex:none; }
   header .btns { display:flex; gap:8px; margin-left:auto; flex:none; }
   header label { color:var(--dim); cursor:pointer; user-select:none; }
+  /* sidebar drawer: the session list, so switching sessions needs no page change. Hidden on the index page
+     (the list is the page there). Open/closed state is remembered; the rail button and `S` toggle it. */
+  #side { position:fixed; top:0; left:0; bottom:0; width:460px; max-width:92vw; z-index:8; display:flex; flex-direction:column; background:var(--bg); border-right:1px solid var(--bd); box-shadow:8px 0 24px #0006; transform:translateX(-100%); transition:transform .18s ease; }
+  #side.open { transform:none; }
+  #side .side-h { display:flex; gap:8px; align-items:center; padding:10px 12px 10px 20px; border-bottom:1px solid var(--bd); }
+  #side .side-h .title { font-weight:600; }
+  #side .side-h .btns { margin-left:auto; display:flex; gap:6px; }
+  #side .side-b { flex:1; overflow:auto; padding:0 0 30px; }
+  #side table.list td.name { min-width:0; max-width:none; }
+  #side table.list td.cwd, #side table.list th:nth-child(5), #side table.list td.lp, #side table.list th:nth-child(6), #side table.list th:nth-child(7) { display:none; }
+  #side tr.cur td { background:#5aa7ff1c; }
+  #side tr.cur td.name a { color:#fff; font-weight:600; }
+  #side tr.grp { position:sticky; top:0; background:var(--bg); z-index:1; }
+  #side .empty { padding:20px; }
+  #side .toolbar { padding:10px 12px 2px 12px; margin:0; }
+  #side .toolbar .dim { display:none; }
+  #rail { position:fixed; left:0; top:50%; transform:translateY(-50%); z-index:7; writing-mode:vertical-rl; padding:10px 4px; border-left:none; border-radius:0 6px 6px 0; font-size:11px; letter-spacing:.06em; color:var(--dim); background:var(--card); border:1px solid var(--bd); }
+  #rail:hover { color:var(--fg); }
+  body.side-open #rail { display:none; }
+  /* the drawer floats over the page; shift the page (header included) so nothing hides under it */
+  body.side-open main { padding-left:calc(20px + 460px); transition:padding-left .18s ease; }
+  body.side-open header { padding-left:calc(20px + 460px); transition:padding-left .18s ease; }
+  @media (max-width: 900px) { body.side-open main, body.side-open header { padding-left:20px; } }
   button { background:var(--card); color:var(--fg); border:1px solid var(--bd); border-radius:6px; padding:4px 10px; cursor:pointer; }
   button.x { padding:0 7px; line-height:20px; font-size:13px; color:var(--dim); }
   button.x:hover, button.x.confirm { color:var(--err); border-color:var(--err); background:#ff6b6b22; }
@@ -186,16 +209,21 @@
 </head>
 <body>
 <header>
-  <a id="h-list" href="/" hidden>‹ sessions</a>
   <span id="h-title"><span class="title">pi trace</span></span>
   <span id="h-sub" class="dim mono"></span>
   <input type="search" id="q" placeholder="filter… (prompt, output, tool args/results)">
   <span id="status" class="dim" style="flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis"></span>
   <span class="btns">
+    <button id="side-btn" title="Sessions (S)">☰ sessions</button>
     <button id="collapse" title="Collapse every run, turn and block">collapse all</button>
     <button id="refresh" title="Fetch now (R)">refresh now</button>
   </span>
 </header>
+<button id="rail" title="Sessions (S)">sessions</button>
+<aside id="side" aria-label="Recorded sessions">
+  <div class="side-h"><span class="title">sessions</span><span class="dim mono">~/.pi/traces</span><span class="btns"><button id="side-close" class="x" title="Hide (S)">✕</button></span></div>
+  <div class="side-b" id="side-b"><div class="empty">loading…</div></div>
+</aside>
 <main id="main"><div class="empty">loading…</div></main>
 <script>
 const PAGE = 10; // runs rendered at a time; "load earlier" adds another PAGE
@@ -206,7 +234,10 @@ function toggleTurnOrder(){ S.turnDesc = !S.turnDesc; render(); const h = docume
 window.toggleTurnOrder = toggleTurnOrder;
 const $ = (s, el=document) => el.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const sessionId = decodeURIComponent(location.pathname.slice(1));
+// Which session the main area shows ("" = the index). Changes in place from the sidebar; the URL follows so a
+// reload or a shared link lands on the same session.
+let sessionId = decodeURIComponent(location.pathname.slice(1));
+const idFromPath = () => { const p = decodeURIComponent(location.pathname.slice(1)); return p && p !== 'index.html' ? p : ''; };
 const ARR = '<span class="arr"></span>';
 const tip = (t, below=false) => `<i class="info${below ? ' below' : ''}" onclick="event.stopPropagation()" data-tip="${esc(t)}">i</i>`;
 const TIP = {
@@ -648,13 +679,10 @@ function schedule(){
 // dead ones by last activity. Inside a group the root sessions come first and each subagent session
 // (parent set) is indented under its parent, with the name pi-subagents gave it ("<agent>: <task>").
 const sel = new Set(); // checked session ids
-let indexList = []; // sessions shown on the index page, for select-all
-async function renderIndex(){
-  if (document.hidden) return;
-  // only the title span is rewritten: the header's buttons keep their listeners
-  $('#h-title').innerHTML = '<span class="title">pi trace · sessions</span><span class="dim">~/.pi/traces</span>';
-  let list; try { list = await (await fetch(`/api/sessions${QS}`)).json(); } catch { $('#main').innerHTML = '<div class="empty">⚠ viewer server not reachable — run /trace in pi to restart it</div>'; return; }
-  indexList = list;
+let indexList = []; // sessions shown in the index page, for select-all
+// Build the session table once; it is shown in full on the index page and in a narrower form in the sidebar.
+// Links carry data-open so the click handler can switch sessions in place instead of navigating.
+function sessionsHtml(list){
   const byId = new Map(list.map(s => [s.id, s]));
   const groups = new Map(); // pid → sessions
   // A subagent belongs to its parent's group even if the parent predates pid recording (pid null):
@@ -664,18 +692,17 @@ async function renderIndex(){
   for (const s of list) { const k = keyOf(s); (groups.get(k) || groups.set(k, []).get(k)).push(s); }
   const order = [...groups.keys()].sort((a, b) => a === 'old' ? 1 : b === 'old' ? -1 : 0);
   const dir = c => (c || '').split('/').filter(Boolean).slice(-2).join('/');
-  let html = `<div class="toolbar"><button id="del-sel" class="x" onclick="delSelected(this)" ${sel.size ? '' : 'disabled'}>delete selected (${sel.size})</button><span class="dim">subagent sessions are indented under the session that spawned them</span></div>`;
-  const allSel = list.length && list.every(s => sel.has(s.id)), someSel = list.some(s => sel.has(s.id));
-  html += `<table class="list"><tr><th class="chk"><input type="checkbox" id="sel-all" ${allSel ? 'checked' : ''} onchange="selAll(this.checked)" title="${allSel ? 'Unselect all' : 'Select all recordings'}"></th><th>session</th><th>last activity</th><th>runs</th><th>cwd</th><th>first prompt</th><th>last prompt</th><th></th></tr>`;
+  const allSel = list.length && list.every(s => sel.has(s.id));
+  let html = `<table class="list"><tr><th class="chk"><input type="checkbox" id="sel-all" ${allSel ? 'checked' : ''} onchange="selAll(this.checked)" title="${allSel ? 'Unselect all' : 'Select all recordings'}"></th><th>session</th><th>last activity</th><th>runs</th><th>cwd</th><th>first prompt</th><th>last prompt</th><th></th></tr>`;
   if (!list.length) html += '<tr><td class="dim">no traces yet</td></tr>';
   const row = (s, child, depth = 0) => {
     // A subagent's own name, when pi-subagents set none, is its internal id "subagent-<agent>-<uuid>-<n>":
     // show the agent name and an excerpt of its task instead.
-    let label = s.name || s.id.slice(0, 8), sub = '';
-    if (s.parent && /^subagent-([\w]+)-[\w-]+$/.test(label)) { const agent = label.match(/^subagent-([\w]+)-/)[1]; label = `${agent}: ${(s.task || '').replace(/^Task:\s*/i, '').slice(0, 70)}`; sub = 'auto'; }
+    let label = s.name || s.id.slice(0, 8);
+    if (s.parent && /^subagent-([\w]+)-[\w-]+$/.test(label)) { const agent = label.match(/^subagent-([\w]+)-/)[1]; label = `${agent}: ${(s.task || '').replace(/^Task:\s*/i, '').slice(0, 70)}`; }
     const parentOk = s.parent && byId.has(s.parent);
-    html += `<tr data-id="${s.id}" class="${child ? 'child' : ''} ${s.live ? 'live' : ''}"><td class="chk"><input type="checkbox" ${sel.has(s.id) ? 'checked' : ''} onchange="toggleSel('${s.id}', this.checked)"></td>`
-      + `<td class="name" style="padding-left:${child ? 12 + depth * 18 : 0}px">${child ? `<span class="arrow" title="${parentOk ? 'spawned by ' + esc(byId.get(s.parent).name || byId.get(s.parent).id.slice(0, 8)) : 'parent recording not found'}">↳</span> ` : ''}<a href="/${s.id}${QS}">${esc(label)}</a>${s.parent && !parentOk ? ' <span class="dim">(orphan)</span>' : ''}</td>`
+    html += `<tr data-id="${s.id}" class="${child ? 'child' : ''} ${s.live ? 'live' : ''} ${s.id === sessionId ? 'cur' : ''}"><td class="chk"><input type="checkbox" ${sel.has(s.id) ? 'checked' : ''} onchange="toggleSel('${s.id}', this.checked)"></td>`
+      + `<td class="name" style="padding-left:${child ? 12 + depth * 18 : 0}px">${child ? `<span class="arrow" title="${parentOk ? 'spawned by ' + esc(byId.get(s.parent).name || byId.get(s.parent).id.slice(0, 8)) : 'parent recording not found'}">↳</span> ` : ''}<a href="/${s.id}${QS}" data-open="${s.id}">${esc(label)}</a>${s.parent && !parentOk ? ' <span class="dim">(orphan)</span>' : ''}</td>`
       + `<td class="dim" title="${new Date(s.mtime).toLocaleString()}">${new Date(s.mtime).toLocaleString(undefined, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</td><td class="dim">${s.runs}</td><td class="dim cwd" title="${esc(s.cwd || '')}">${esc(dir(s.cwd))}</td>`
       + `<td class="dim lp" title="${esc(s.prompt || '')}">${esc((s.prompt || '').replace(/\s+/g, ' ').slice(0, 160))}</td><td class="dim lp" title="${esc(s.lastPrompt || '')}">${esc((s.lastPrompt || '').replace(/\s+/g, ' ').slice(0, 160))}</td>`
       + `<td class="act"><button class="x" title="Delete this recording${child ? '' : ' and its subagent recordings'}" onclick="delOne('${s.id}', this)">✕</button></td></tr>`;
@@ -688,14 +715,56 @@ async function renderIndex(){
     const tree = (r, child, depth) => { row(r, child, depth); for (const c of g.filter(s => s.parent === r.id).sort((a, b) => a.mtime - b.mtime)) tree(c, true, depth + 1); };
     for (const r of roots) tree(r, false, 0);
   }
-  $('#main').innerHTML = html + '</table>';
+  return html + '</table>';
 }
+const TOOLBAR = () => `<div class="toolbar"><button id="del-sel" class="x" onclick="delSelected(this)" ${sel.size ? '' : 'disabled'}>delete selected (${sel.size})</button><span class="dim">subagent sessions are indented under the session that spawned them</span></div>`;
+async function fetchSessions(){ try { return await (await fetch(`/api/sessions${QS}`)).json(); } catch { return null; } }
+// The index page: the full list as the page body.
+async function renderIndex(){
+  if (document.hidden) return;
+  // only the title span is rewritten: the header's buttons keep their listeners
+  $('#h-title').innerHTML = '<span class="title">pi trace · sessions</span><span class="dim">~/.pi/traces</span>';
+  document.title = 'pi trace · sessions';
+  const list = await fetchSessions();
+  if (!list) { $('#main').innerHTML = '<div class="empty">⚠ viewer server not reachable — run /trace in pi to restart it</div>'; return; }
+  indexList = list;
+  $('#main').innerHTML = TOOLBAR() + sessionsHtml(list);
+}
+// Refresh the sidebar's copy of the list (when it is open), keeping its scroll position.
+async function renderSide(){
+  if (!sideOpen()) return;
+  const list = await fetchSessions();
+  if (!list) return;
+  indexList = list;
+  const sc = $('#side-b').scrollTop;
+  $('#side-b').innerHTML = TOOLBAR() + sessionsHtml(list);
+  $('#side-b').scrollTop = sc;
+}
+// Switch what the main area shows without leaving the page: drop the previous session's records, counters and
+// open panels, point the URL at the new one, load it. The sidebar stays where it is.
+function openSession(id){
+  if (id === sessionId) { if (id) setSide(false); return; }
+  sessionId = id;
+  Object.assign(S, { recs:'', msgs:new Map(), runs:new Map(), runOrder:[], llms:new Map(), llmOrder:[], tools:new Map(), meta:{}, model:null, first:Infinity, last:0, open:new Set(), shut:new Set(), live:false, limit:PAGE, tlFocus:'', idle:null, sock:false, draft:'' });
+  etag = null; failCount = 0; clearTimeout(timer);
+  $('#main').innerHTML = '<div class="empty">loading…</div>';
+  history.pushState({ id }, '', id ? `/${id}${QS}` : `/${QS}`);
+  if (id) { clearInterval(timer); load().then(schedule); syncSock(); } else { renderIndex(); timer = setInterval(renderIndex, IDLE_MS); }
+  for (const tr of document.querySelectorAll('#side tr[data-id]')) tr.classList.toggle('cur', tr.dataset.id === id);
+}
+window.openSession = openSession;
+window.addEventListener('popstate', () => { const id = idFromPath(); if (id !== sessionId) openSession(id); });
+const SIDE_KEY = 'pi-trace.side';
+function setSide(open){ $('#side').classList.toggle('open', open); document.body.classList.toggle('side-open', open); try { localStorage.setItem(SIDE_KEY, open ? '1' : '0'); } catch {} if (open) renderSide(); }
+function sideOpen(){ return $('#side').classList.contains('open'); }
 function selAll(on){ for (const s of indexList) toggleSel(s.id, on, true); syncSelUI(); }
 window.selAll = selAll;
 // One source of truth (sel); every checkbox on the page is made to agree with it.
 function syncSelUI(){
-  const n = sel.size, b = $('#del-sel'); b.textContent = `delete selected (${n})`; b.disabled = !n;
-  const a = $('#sel-all'); if (a) { a.checked = indexList.length > 0 && n === indexList.length; a.indeterminate = n > 0 && n < indexList.length; a.title = a.checked ? 'Unselect all' : 'Select all recordings'; }
+  const n = sel.size;
+  // Both copies of the list (index page and sidebar) carry the same toolbar and header checkbox.
+  for (const b of document.querySelectorAll('#del-sel')) { b.textContent = `delete selected (${n})`; b.disabled = !n; }
+  for (const a of document.querySelectorAll('#sel-all')) { a.checked = indexList.length > 0 && n === indexList.length; a.indeterminate = n > 0 && n < indexList.length; a.title = a.checked ? 'Unselect all' : 'Select all recordings'; }
   for (const tr of document.querySelectorAll('tr[data-id]')) { const on = sel.has(tr.dataset.id); tr.classList.toggle('selected', on); const i = tr.querySelector('input[type=checkbox]'); if (i) i.checked = on; }
 }
 function toggleSel(id, on){ if (on) sel.add(id); else sel.delete(id); syncSelUI(); }
@@ -709,7 +778,9 @@ async function delIds(ids){
   if (failed) alert(`${failed} of ${ids.length} deletions failed — is the viewer server still running? (/trace in pi)`);
   for (const id of ids) sel.delete(id);
   syncSelUI();
-  await renderIndex();
+  // The main area follows only when it is showing the list; a deleted session shown there is left behind.
+  if (sessionId && ids.includes(sessionId)) return openSession('');
+  if (sessionId) await renderSide(); else await renderIndex();
 }
 async function delOne(id, btn){
   btn.disabled = true;
@@ -721,14 +792,24 @@ window.delSelected = delSelected;
 document.addEventListener('click', e => {
   const g = e.target.closest('[data-goto]'); if (g) { const el = $('#card-' + g.dataset.goto); if (el) { el.scrollIntoView({ behavior: 'smooth', block: 'center' }); el.classList.add('flash'); setTimeout(() => el.classList.remove('flash'), 1200); } }
   const gr = e.target.closest('[data-goto-r]'); if (gr) { const el = $('#card-' + gr.dataset.gotoR); if (el) { el.classList.add('open'); el.scrollIntoView({ behavior: 'smooth', block: 'start' }); } }
+  // A session link switches the page in place; a modified click (new tab, new window) keeps its default.
+  const a = e.target.closest('a[data-open]'); if (a && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) { e.preventDefault(); openSession(a.dataset.open); if (!sideOpen() && window.innerWidth > 900) setSide(true); }
 });
-document.addEventListener('visibilitychange', () => { if (!document.hidden) load().then(schedule); else setStatus(); });
-document.addEventListener('keydown', e => { if (e.target.tagName === 'INPUT') return; if (e.key === 'r' || e.key === 'R') $('#refresh').click(); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { if (sessionId) load().then(schedule); else renderIndex(); } else setStatus(); });
+// `R` fetches now, `S` toggles the sidebar; typing in a field never triggers either.
+document.addEventListener('keydown', e => { if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return; if (e.key === 'r' || e.key === 'R') $('#refresh').click(); else if (e.key === 's' || e.key === 'S') setSide(!sideOpen()); });
+$('#side-btn').addEventListener('click', () => setSide(!sideOpen()));
+$('#rail').addEventListener('click', () => setSide(true));
+$('#side-close').addEventListener('click', () => setSide(false));
 $('#q').addEventListener('input', () => { if (sessionId) render(); });
 $('#collapse').addEventListener('click', () => { S.collapsed = !S.collapsed; S.open.clear(); $('#collapse').textContent = S.collapsed ? 'expand all' : 'collapse all'; render(); });
-$('#refresh').addEventListener('click', () => { failCount = 0; if (sessionId) load().then(schedule); else renderIndex(); });
-async function syncSock(){ try { const list = await (await fetch(`/api/sessions${QS}`)).json(); const me = list.find(s => s.id === sessionId); S.sock = !!(me && me.sock && me.live); if (me && S.idle == null) S.idle = me.idle; syncSayBar(); } catch {} }
-if (sessionId) { const a = $('#h-list'); a.href = '/' + QS; a.hidden = false; syncSock(); load().then(schedule); setInterval(setStatus, 1000); setInterval(syncSock, 5000); } else { renderIndex(); timer = setInterval(renderIndex, IDLE_MS); }
+$('#refresh').addEventListener('click', () => { failCount = 0; if (sessionId) load().then(schedule); else renderIndex(); renderSide(); });
+async function syncSock(){ try { const list = await (await fetch(`/api/sessions${QS}`)).json(); const me = list.find(s => s.id === sessionId); S.sock = !!(me && me.sock && me.live); if (me && S.idle == null) S.idle = me.idle; syncSayBar(); if (sideOpen()) { // same fetch, so the sidebar's live dots and run counts ride along on this interval
+  indexList = list; const sc = $('#side-b').scrollTop; $('#side-b').innerHTML = TOOLBAR() + sessionsHtml(list); $('#side-b').scrollTop = sc; } } catch {} }
+if (sessionId) { syncSock(); load().then(schedule); setInterval(setStatus, 1000); setInterval(syncSock, 5000); } else { renderIndex(); timer = setInterval(renderIndex, IDLE_MS); }
+// The sidebar is hidden on the index page (the list is the page); elsewhere it comes back as it was left.
+let sidePref = false; try { sidePref = localStorage.getItem(SIDE_KEY) === '1'; } catch {}
+if (sessionId && sidePref) setSide(true);
 </script>
 </body>
 </html>
