@@ -79,7 +79,8 @@ export async function listSessions() {
     for (const line of text.split("\n")) {
       if (!line) continue;
       let r; try { r = JSON.parse(line); } catch { continue; }
-      if (r.t === "session") { name = r.name; cwd = r.cwd; pid = r.pid; parent = sessionIdFromFile(r.parent); } // older records stored the whole file name
+      // Later session records (resume, /trace off) may omit fields; only overwrite what they carry.
+      if (r.t === "session") { if (r.name !== undefined || r.cwd !== undefined || r.parent !== undefined) { name = r.name; cwd = r.cwd; parent = sessionIdFromFile(r.parent); } if (r.pid !== undefined) pid = r.pid; } // older records stored the whole file name
       else if (r.t === "name") name = r.name;
       else if (r.t === "state") idle = !!r.idle; // last state record wins
       else if (r.t === "run") { runs++; if (r.prompt) { prompt ??= r.prompt; lastPrompt = r.prompt; } }

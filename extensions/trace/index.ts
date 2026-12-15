@@ -4,8 +4,10 @@
  * standalone viewer in server.mjs.
  *
  * Recording is OFF by default and per pi process: `/trace on` turns it on for this instance (and
- * every session it runs, subagents included), `/trace off` turns it off. Nothing is persisted — a
- * new pi process starts clean, so only the instances you choose carry the recording overhead.
+ * every session it runs, subagents included), `/trace off` turns it off. A session that was being
+ * recorded when its pi process exited is picked up again by the next process that opens it (`pi -r`,
+ * --session), until you turn recording off for it. Nothing else is persisted — a new pi process on a
+ * session that was never recorded starts clean, so only the instances you choose carry the overhead.
  *
  * The viewer is a separate process that this extension starts, stops and restarts on request:
  *   /trace               start the viewer if needed and open the current session in it
@@ -77,9 +79,11 @@ function closeSocks() { for (const srv of sockets.values()) { try { srv.close();
 // ---------- per-session recording state ----------
 let file = "";
 let sessionId = "";
+let loaded = false; // counters below were rebuilt from the trace file of the current sessionId
 const seen = new Set<string>(); // message ids already written
 let runCount = 0;
 let llmCount = 0;
+let recorded = false; // the current session has a trace file this extension wrote to (any process)
 let run: any = null;
 let nextRunMeta: { prompt?: string; sys?: string } | null = null;
 let turn = -1;
@@ -103,8 +107,21 @@ function init(ctx: ExtensionContext) {
   sessionId = id;
   const safe = id.replace(/[^\w-]/g, "_");
   file = join(TRACE_DIR, `${safe}.jsonl`);
-  if (!isRecording() || !existsSync(file)) return;
-  // Rebuild dedup set + counters so ids stay unique across /reload and resume.
+  seen.clear();
+  runCount = 0;
+  llmCount = 0;
+  recorded = false;
+  loaded = false;
+  loadFile();
+}
+
+// Read the session's trace file once per sessionId: rebuild the dedup set and the counters so ids stay unique
+// across /reload and resume, and learn whether this session was recorded before (by any process, e.g. before
+// `pi -r`), which is what lets recording resume with the session.
+function loadFile() {
+  if (loaded || !file) return;
+  loaded = true;
+  if (!existsSync(file)) return;
   for (const line of readFileSync(file, "utf8").split("\n")) {
     if (!line) continue;
     try {
@@ -112,6 +129,7 @@ function init(ctx: ExtensionContext) {
       if (r.t === "m") seen.add(r.id);
       else if (r.t === "run") runCount = Math.max(runCount, r.n || 0);
       else if (r.t === "llm") llmCount = Math.max(llmCount, r.n || 0);
+      else if (r.t === "session") recorded = !!r.rec;
     } catch {}
   }
 }
@@ -164,7 +182,14 @@ export default function (pi: ExtensionAPI) {
     const h: any = ctx.sessionManager.getHeader?.();
     ctxNow = ctx;
     init(ctx);
-    write({ t: "session", id: sessionId, name: ctx.sessionManager.getSessionName(), cwd: ctx.cwd, ts: now(), model: modelStr(ctx), pid: process.pid, parent: sessionIdFromFile(h?.parentSession) });
+    // `pi -r` / --session on a session that was recorded before: keep recording it. The flag is per process and
+    // starts off, so this is the one place a new process picks the session's recording back up. Top-level
+    // sessions only: a subagent's session record would otherwise turn the whole instance back on after /trace off.
+    if (ENABLED && recorded && !h?.parentSession && !G.__piTraceRecording) {
+      setRecording(true);
+      ctx.ui?.notify?.(`Trace: recording resumed for this session (pid ${process.pid}), subagents included`, "info");
+    }
+    write({ t: "session", id: sessionId, rec: true, name: ctx.sessionManager.getSessionName(), cwd: ctx.cwd, ts: now(), model: modelStr(ctx), pid: process.pid, parent: sessionIdFromFile(h?.parentSession) });
     // Only a top-level session of a recording instance takes input from the viewer; subagents do not.
     if (isRecording() && !h?.parentSession) { listenSock(sessionId); write(stateRec()); }
   });
@@ -263,10 +288,16 @@ export default function (pi: ExtensionAPI) {
         mkdirSync(TRACE_DIR, { recursive: true });
         if (arg === "on") {
           // The session record is written on session_start, which already happened while off: write it now so the
-          // viewer has a file to open, and start a fresh run counter from what is already on disk.
+          // viewer has a file to open, and pick up the run counter from what is already on disk.
           init(ctx);
-          if (!existsSync(file)) writeSessionRecord(ctx);
+          loadFile();
+          writeSessionRecord(ctx);
           listenSock(sessionId); write(stateRec());
+        } else {
+          // Off stays off: drop the resume marker so `pi -r` on this session does not pick recording back up.
+          // (appended directly: write() is already off by now)
+          recorded = false;
+          if (file && existsSync(file)) appendFileSync(file, JSON.stringify({ t: "session", id: sessionId, rec: false, ts: now(), pid: process.pid }) + "\n");
         }
         ctx.ui.notify(arg === "on" ? `Trace: recording this pi instance (pid ${process.pid}), subagents included` : "Trace: recording off for this pi instance", "info");
         return;
@@ -296,7 +327,7 @@ export default function (pi: ExtensionAPI) {
 
   function writeSessionRecord(ctx: ExtensionContext) {
     const h: any = ctx.sessionManager.getHeader?.();
-    write({ t: "session", id: sessionId, name: ctx.sessionManager.getSessionName(), cwd: ctx.cwd, ts: now(), model: modelStr(ctx), pid: process.pid, parent: sessionIdFromFile(h?.parentSession) });
+    write({ t: "session", id: sessionId, rec: true, name: ctx.sessionManager.getSessionName(), cwd: ctx.cwd, ts: now(), model: modelStr(ctx), pid: process.pid, parent: sessionIdFromFile(h?.parentSession) });
   }
 }
 

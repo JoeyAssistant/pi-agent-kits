@@ -25,7 +25,7 @@ If `git clone` over HTTPS to github.com is slow on your network, retry: pi re-at
 | `/trace` | Open the viewer for the current session in your browser |
 | `/trace show` | Print the viewer URL for the current session without opening a browser (starts the server if needed) |
 | (page) message bar | On a live session's page, type a message and press Enter: it goes to that pi instance exactly as if typed in its terminal, and only while that agent is idle (the bar is disabled while a run is in progress). Plain text only — no slash commands. |
-| `/trace off` / `/trace on` | Stop / resume recording (persisted across sessions) |
+| `/trace off` / `/trace on` | Stop / resume recording this pi instance. Recording follows the session: after the process exits, `pi -r` on a recorded session keeps recording it; `/trace off` stops that too |
 | `/trace stop` | Stop the viewer server |
 
 In the page: `Space` pauses/resumes auto-refresh, `R` refreshes now, hover any ⓘ for a metric definition. Click **‹ sessions** in the header to switch to another recorded session. The list groups recordings by the pi process that wrote them (live processes first, with a green dot) and indents a subagent's recording under the session that spawned it, under the name pi-subagents gave it (`<agent>: <task>`). **✕** deletes a recording at once, taking its subagent recordings with it; the checkbox in the header selects everything; **delete selected** removes the selection at once. A session that is still being recorded can be deleted too — pi recreates the file on its next write, keeping only what comes after. The page polls every second while the agent is running and every 3 s when idle (cheap: a 304 unless the file changed), and not at all while the tab is hidden.
@@ -60,7 +60,7 @@ The viewer server binds to localhost only and has no authentication. If you expo
 
 ## How it works
 
-Three files, no dependencies. `index.ts` is the recorder: it subscribes to pi's extension events and appends one JSON line per event (messages are deduplicated by content hash so long sessions don't grow quadratically) and offers the `/trace` command. `server.mjs` is the viewer: a standalone node process that serves the trace files and `viewer.html`, which it reads from disk on every request. The two share nothing but the trace directory, so the viewer can be started, stopped, restarted and edited independently of any pi process; any number of pi instances share one viewer, and each decides on its own whether to record.
+Three files, no dependencies. `index.ts` is the recorder: it subscribes to pi's extension events and appends one JSON line per event (messages are deduplicated by content hash so long sessions don't grow quadratically) and offers the `/trace` command. Recording is per pi process, but the trace file remembers that its session was recorded, so the process that resumes a session picks it up again. `server.mjs` is the viewer: a standalone node process that serves the trace files and `viewer.html`, which it reads from disk on every request. The two share nothing but the trace directory, so the viewer can be started, stopped, restarted and edited independently of any pi process; any number of pi instances share one viewer, and each decides on its own whether to record.
 
 ## License
 
