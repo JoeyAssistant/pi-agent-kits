@@ -24,7 +24,7 @@ If `git clone` over HTTPS to github.com is slow on your network, retry: pi re-at
 |---|---|
 | `/trace` | Open the viewer for the current session in your browser |
 | `/trace show` | Print the viewer URL for the current session without opening a browser (starts the server if needed) |
-| (page) message bar | On a live session's page, type a message and press Enter: it goes to that pi instance exactly as if typed in its terminal, and only while that agent is idle (the bar is disabled while a run is in progress). Plain text only — no slash commands. |
+| (page) message bar | On a live session's page, the bar docked at the bottom takes a message: Enter sends it to that pi instance exactly as if typed in its terminal, Shift+Enter makes a newline, and only while that agent is idle (the bar is disabled while a run is in progress). It grows with the text and is never rebuilt by the page's refresh, so a long draft stays put. Plain text only — no slash commands. |
 | `/trace off` / `/trace on` | Stop / resume recording this pi instance. Recording follows the session: after the process exits, `pi -r` on a recorded session keeps recording it; `/trace off` stops that too |
 | `/trace stop` | Stop the viewer server |
 
