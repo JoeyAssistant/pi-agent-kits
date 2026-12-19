@@ -577,22 +577,41 @@ window.toggle = toggle;
 // thinking blocks default to expanded; S.shut records the ones the user collapsed
 function toggleThink(k){ const shut = !S.shut.delete(k); if (shut) S.shut.add(k); document.querySelectorAll(`[data-k="${CSS.escape(k)}"]`).forEach(el => el.classList.toggle('open', !shut)); }
 window.toggleThink = toggleThink;
-// Inner scroll containers (thinking blocks, tool results, context panels…) have no id of their own, so
-// they are keyed by the id of the LLM card they live in plus their index among scrolled elements in
-// that card. Saved before an innerHTML rebuild and restored after, so a poll does not jump the
-// thinking block you are reading back to its top.
+// Scroll state is kept across the innerHTML rebuild by anchoring to content, not to pixel offsets.
+// Page: remember which card sits at the top of the viewport and how far into it the viewport starts;
+// after the rebuild, scroll so that same card is at the same place — a new run inserted above it
+// (newest first) then pushes the page down with it instead of out from under the reader.
+// Inner boxes (thinking, tool results, context panels) are keyed by their own data-k, so a new block
+// appearing in the same card does not shift another block's key.
+// Every scrollable under #main, keyed by the data-k of its enclosing block plus which scrollable it is
+// inside that block ("", the tag name of the scrolled child, or ":msgs" for the context list).
+const scrollables = () => document.querySelectorAll('#main [data-k], #main [data-k] pre, #main [data-k] .msgs, #main [data-k] .full, #main [data-k] .body');
+const scrollKey = (el) => { const host = el.dataset.k ? el : el.closest('[data-k]'); if (!host) return null; return host === el ? host.dataset.k : host.dataset.k + ':' + (el.classList.contains('msgs') ? 'msgs' : el.tagName.toLowerCase()); };
 function saveScroll(){
-  const m = new Map();
-  for (const card of document.querySelectorAll('.llm[id]')) {
-    card.querySelectorAll('pre, .msgs, .body, .full').forEach((el, i) => { if (el.scrollTop > 0) m.set(card.id + ':' + i, el.scrollTop); });
-  }
-  return m;
+  const anchor = pageAnchor();
+  const inner = new Map();
+  for (const el of scrollables()) { if (el.scrollTop > 0) { const k = scrollKey(el); if (k != null) inner.set(k, el.scrollTop); } }
+  return { anchor, inner };
 }
-function restoreScroll(m){
-  if (!m.size) return;
-  for (const card of document.querySelectorAll('.llm[id]')) {
-    card.querySelectorAll('pre, .msgs, .body, .full').forEach((el, i) => { const t = m.get(card.id + ':' + i); if (t != null) el.scrollTop = t; });
+function pageAnchor(){
+  const top = window.scrollY;
+  let best = null;
+  for (const el of document.querySelectorAll('#main [id^="card-"]')) {
+    const r = el.getBoundingClientRect();
+    if (r.bottom < 0) continue;                       // entirely above the viewport
+    if (!best || r.top < best.top) best = { id: el.id, top: r.top };
+    if (r.top >= 0) break;                             // first one starting below the top: nothing nearer
   }
+  return best ? { id: best.id, offset: best.top } : { id: null, offset: top };
+}
+function restoreScroll(st){
+  if (st.anchor.id) {
+    const el = document.getElementById(st.anchor.id);
+    if (el) { const r = el.getBoundingClientRect(); window.scrollBy(0, r.top - st.anchor.offset); }
+    else window.scrollTo(0, window.scrollY);          // card gone (deleted run): stay where the page landed
+  }
+  if (!st.inner.size) return;
+  for (const el of scrollables()) { const k = scrollKey(el); const t = k != null ? st.inner.get(k) : null; if (t != null) el.scrollTop = t; }
 }
 function render(){
   dirty = false;
@@ -605,13 +624,13 @@ function render(){
   $('#h-sub').innerHTML = name === dir ? `<span title="${esc(S.meta.cwd || '')}">${esc(dir)}</span>` : `${esc(name)} · <span title="${esc(S.meta.cwd || '')}">${esc(dir)}</span>`;
   document.title = S.meta.name ? `${S.meta.name} · pi trace` : 'pi trace';
   setStatus();
-  const sc = window.scrollY, inner = saveScroll();
+  const scroll0 = saveScroll();
   $('#main').innerHTML = (S.runOrder.length ? renderSummary(st) + (SHOW_SPARK ? renderSpark() : '') + (SHOW_TIMELINE ? renderTimeline() : '') + `<div class="panel"><h3 class="flow-h">conversation flow <button class="ord" onclick="toggleTurnOrder()" title="Order of turns inside a run">turns: ${S.turnDesc ? 'newest' : 'oldest'} first ⇅</button></h3>${renderRuns(q)}</div>` : '<div class="empty">No runs recorded yet in this session.</div>');
-  window.scrollTo(0, sc);
+  restoreScroll(scroll0);
   // innerHTML rebuilds every node, so panels the user had opened would come back closed on each
   // poll. renderLlm restores the open class; rebuild their bodies here (only the opened ones).
-  for (const k of S.open) if (k.startsWith('inp:')) toggleCtx(k, true);
-  restoreScroll(inner);
+  for (const k of S.open) if (k.startsWith("inp:")) toggleCtx(k, true);
+  restoreScroll(scroll0);
   syncSayBar();
 }
 const QS = location.search; // carries ?k=<token> when the server requires it
@@ -657,14 +676,33 @@ window.saySend = saySend;
 document.addEventListener('click', e => { if (e.target.closest && e.target.closest('#say-send')) saySend(); });
 document.addEventListener('keydown', e => { if (e.target.id === 'say-text' && e.key === 'Enter' && !e.shiftKey && !e.metaKey && !e.ctrlKey) { e.preventDefault(); if (!e.target.disabled) saySend(); } });
 document.addEventListener('input', e => { if (e.target.id === 'say-text') { S.draft = e.target.value; autoGrow(e.target); const b = $('#say-send'); if (b) b.disabled = e.target.disabled || !e.target.value.trim(); } });
-const setStatus = () => { $('#status').textContent = (document.hidden ? 'hidden tab — not polling' : S.live ? `● live · polling every ${LIVE_MS / 1000}s` : `idle · polling every ${IDLE_MS / 1000}s · ${fmtTime(S.first)}–${fmtTime(S.last)}`) + (dirty ? ' · update deferred while you select' : ''); };
-// Rebuilding the DOM would drop a text selection (and the scroll position of inner boxes), so a
-// refresh is deferred while the pointer is down or something is selected; it runs as soon as that ends.
-let dirty = false, pointerDown = false;
+const setStatus = () => { $('#status').textContent = (document.hidden ? 'hidden tab — not polling' : S.live ? `● live · polling every ${LIVE_MS / 1000}s` : `idle · polling every ${IDLE_MS / 1000}s · ${fmtTime(S.first)}–${fmtTime(S.last)}`) + (dirty ? (reading ? ' · update deferred while you read — move the mouse to refresh' : ' · update deferred while you select') : ''); };
+// Rebuilding the DOM would drop a text selection and the scroll position of inner boxes, and — worst
+// for reading — a new run inserted above would push the passage being read down the page. So a refresh
+// is deferred while the user is holding the pointer or has a selection, AND while they are plainly
+// reading: pointer resting still over the flow for a moment. Any movement, scroll or key ends it and
+// the deferred refresh runs at once.
+let dirty = false, pointerDown = false, reading = false;
 document.addEventListener('pointerdown', () => { pointerDown = true; }, true);
-document.addEventListener('pointerup', () => { pointerDown = false; if (dirty) { dirty = false; render(); } }, true);
-document.addEventListener('selectionchange', () => { if (dirty && !interacting()) { dirty = false; render(); } });
+document.addEventListener('pointerup', () => { pointerDown = false; if (dirty && !reading) { dirty = false; render(); } }, true);
+document.addEventListener('selectionchange', () => { if (dirty && !interacting() && !reading) { dirty = false; render(); } });
 const interacting = () => pointerDown || (getSelection && String(getSelection()).length > 0);
+const READ_MS = 1500; // pointer still for this long over the flow counts as reading
+let readTimer = null, lastMove = null;
+function endReading(){ if (readTimer) { clearTimeout(readTimer); readTimer = null; } if (reading) { reading = false; setStatus(); } if (dirty && !interacting()) { dirty = false; render(); } }
+function armReading(e){
+  if (!e.target.closest || !e.target.closest('#main')) return endReading();
+  if (e.target.closest('button, a, input, textarea, [onclick], .th, .bh, .mh, .run-h, .h, .prev')) return; // heading rows are for clicking, not reading
+  if (readTimer) clearTimeout(readTimer);
+  lastMove = e;
+  readTimer = setTimeout(() => { readTimer = null; if (pointerDown) return; reading = true; setStatus(); }, READ_MS);
+}
+document.addEventListener('pointermove', e => { if (reading) { endReading(); armReading(e); } else armReading(e); });
+document.addEventListener('pointerleave', () => endReading());
+document.addEventListener('wheel', () => endReading(), { passive: true });
+document.addEventListener('touchstart', () => endReading(), { passive: true });
+document.addEventListener('keydown', e => { if (e.key !== 'Shift' && e.key !== 'Control' && e.key !== 'Meta' && e.key !== 'Alt') endReading(); });
+document.addEventListener('visibilitychange', () => { if (document.hidden) endReading(); });
 async function load(){
   if (document.hidden) { setStatus(); return; }
   try {
@@ -672,7 +710,7 @@ async function load(){
     if (r.status === 304) { failCount = 0; return; }
     const txt = r.ok ? await r.text() : '';
     etag = r.headers.get('etag'); failCount = 0;
-    if (txt !== S.recs) { parse(txt); if (interacting()) { dirty = true; setStatus(); } else render(); syncSayBar(); }
+    if (txt !== S.recs) { parse(txt); if (interacting() || reading) { dirty = true; setStatus(); } else render(); syncSayBar(); }
   } catch (e) {
     failCount++;
     if (failCount === 1) $('#status').textContent = '⚠ viewer server not reachable — run /trace in pi to restart it (retrying…)';
