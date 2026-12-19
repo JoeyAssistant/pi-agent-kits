@@ -10,7 +10,7 @@ pi install https://github.com/JoeyAssistant/pi-agent-kits
 
 Run `/reload` in any open pi session. Update later with `pi update --extensions`.
 
-`APPEND_SYSTEM.md` is currently empty: every rule lives in the tool that enforces it (see below). If you add something there, link it into the agent directory, since Pi packages cannot ship it:
+`APPEND_SYSTEM.md` holds the `<mindset>` section — the agent's working stance, which no tool can enforce (uncompromising standards, accountability, not settling for what it already knows, asking instead of deciding for the user). It must be linked into the agent directory, since Pi packages cannot ship it:
 
 ```bash
 ln -sf /path/to/pi-agent-kits/APPEND_SYSTEM.md ~/.pi/agent/APPEND_SYSTEM.md
@@ -25,7 +25,7 @@ ln -sf /path/to/pi-agent-kits/APPEND_SYSTEM.md ~/.pi/agent/APPEND_SYSTEM.md
 | `extensions/session-title/` | auto, `/title` | Names the session automatically after its 6th user turn, from the conversation so far, so `/resume` shows what a session is about instead of its first message. `/title` names it now; `/title <name>` sets one by hand. |
 | `skills/prompt-writer/` | skill | Collaboration workflow for writing anything an LLM reads — prompts, skills, project docs. Align on topic / audience / purpose first, fix the section outline, then write section by section with self-checks; term consistency is enforced on every pass. |
 | `prompts/cn.md` | `/cn` | Ask the model to think and respond in Simplified Chinese. Sent as a user message, which works where a system-prompt instruction does not. |
-| `APPEND_SYSTEM.md` | (manual) | Appended to the default system prompt. Currently empty.
+| `APPEND_SYSTEM.md` | (manual) | Appended to the default system prompt as `<addendum>`: the `<mindset>` section — standards, accountability, exploration, asking before deciding. |
 
 ## Third-party packages
 
