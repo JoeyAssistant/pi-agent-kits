@@ -21,7 +21,7 @@ ln -sf /path/to/pi-agent-kits/APPEND_SYSTEM.md ~/.pi/agent/APPEND_SYSTEM.md
 | Path | Loads as | What it does |
 |---|---|---|
 | `extensions/bg/` | `bg` tool | Run long shell commands in the background. Returns at once with a task id; when the command finishes, the result is injected into the session and the agent is woken to report it. `action: start / status / kill`. |
-| `extensions/trace/` | `/trace` command | Local viewer for every LLM call, tool call, timing and token usage of a session. Recording is off by default and per pi instance: `/trace on` records this instance (subagents included). `/trace` opens the viewer — a separate process, `/trace start\|stop\|restart`; `/trace show` prints the URL. A live session's page has a message bar that sends text to that pi instance while it is idle. |
+| `extensions/trace/` | `/trace` command | Local viewer for every LLM call, tool call, timing and token usage of a session. Recording is off by default and per pi instance: `/trace on` records this instance, subagents included (each gets its own trace, nested under its parent; in-process subagents need one settings entry). `/trace` opens the viewer — a separate process, `/trace start\|stop\|restart`; `/trace show` prints the URL. A live session's page has a message bar that sends text to that pi instance while it is idle. |
 | `extensions/session-title/` | auto, `/title` | Names the session automatically after its 6th user turn, from the conversation so far, so `/resume` shows what a session is about instead of its first message. `/title` names it now; `/title <name>` sets one by hand. |
 | `skills/prompt-writer/` | skill | Collaboration workflow for writing anything an LLM reads — prompts, skills, project docs. Align on topic / audience / purpose first, fix the section outline, then write section by section with self-checks; term consistency is enforced on every pass. |
 | `prompts/cn.md` | `/cn` | Ask the model to think and respond in Simplified Chinese. Sent as a user message, which works where a system-prompt instruction does not. |
@@ -58,7 +58,8 @@ Binding the rule to the tool keeps them in sync: no rule without the tool, no to
 - Output is capped at 8 KB in the notification; the full log is at `~/.pi/bg/<id>.log`.
 - Finished tasks stay queryable via `status` for 10 minutes.
 - Tasks survive pi exit but their result is no longer reported; read the log file.
-- Env: `PI_TRACE=0` forbids trace recording. See `extensions/trace/README.md` for all trace options.
+- Env: `PI_TRACE=0` forbids trace recording; `PI_TRACE=1` records every session of the process, subagents included, without `/trace on` (for scripted runs). See `extensions/trace/README.md` for all trace options.
+- In-process subagents are recorded only after one settings entry (`subagents.defaultSubagentOnlyExtensions`) — see **Subagents** in `extensions/trace/README.md`.
 
 ## Layout
 
