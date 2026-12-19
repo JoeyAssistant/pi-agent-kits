@@ -34,10 +34,13 @@ const TRACE_DIR = process.env.PI_TRACE_DIR || join(homedir(), ".pi", "traces");
 const PREVIEW_CHARS = 1500;
 
 // Recording state lives on globalThis on purpose: every extension instance in this pi process — the
-// main session's and each subagent's — sees the same flag, which is exactly "this pi instance records".
+// main session's and each in-process subagent's — sees the same flag, which is exactly "this pi instance records".
+// A detached subagent is another process with a flag of its own that starts off, so the flag is also put
+// in the environment: pi-subagents spawns detached runners with a copy of this process's env, and a runner
+// that sees PI_TRACE=1 turns its own flag on at session_start.
 const G = globalThis as any;
 function isRecording(): boolean { return ENABLED && G.__piTraceRecording === true; }
-function setRecording(on: boolean) { G.__piTraceRecording = on; }
+function setRecording(on: boolean) { G.__piTraceRecording = on; if (on) process.env.PI_TRACE = "1"; else delete process.env.PI_TRACE; }
 
 // ---------- inbound: let the viewer send a message to this pi instance ----------
 // One unix socket per recorded session, ~/.pi/traces/sock/<session>.sock, mode 0600. The viewer server
@@ -185,9 +188,12 @@ export default function (pi: ExtensionAPI) {
     // `pi -r` / --session on a session that was recorded before: keep recording it. The flag is per process and
     // starts off, so this is the one place a new process picks the session's recording back up. Top-level
     // sessions only: a subagent's session record would otherwise turn the whole instance back on after /trace off.
-    if (ENABLED && recorded && !h?.parentSession && !G.__piTraceRecording) {
+    // PI_TRACE=1 is the other way on: set by this extension when recording starts (so detached subagent runners
+    // inherit it) or by the user for scripted runs; it applies to subagent sessions too, since that is its purpose.
+    const forced = process.env.PI_TRACE === "1";
+    if (ENABLED && !G.__piTraceRecording && (forced || (recorded && !h?.parentSession))) {
       setRecording(true);
-      ctx.ui?.notify?.(`Trace: recording resumed for this session (pid ${process.pid}), subagents included`, "info");
+      if (!h?.parentSession) ctx.ui?.notify?.(`Trace: recording resumed for this session (pid ${process.pid}), subagents included`, "info");
     }
     write({ t: "session", id: sessionId, rec: true, name: ctx.sessionManager.getSessionName(), cwd: ctx.cwd, ts: now(), model: modelStr(ctx), pid: process.pid, parent: sessionIdFromFile(h?.parentSession) });
     // Only a top-level session of a recording instance takes input from the viewer; subagents do not.
