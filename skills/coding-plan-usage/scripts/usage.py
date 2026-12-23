@@ -108,7 +108,7 @@ def query_glm(now: float) -> list[dict]:
             unit = GLM_UNIT.get(lim.get("unit"), f"unit{lim.get('unit')}")
             total, used, rem = lim.get("usage"), lim.get("currentValue"), lim.get("remaining")
             detail = " · ".join(f"{u.get('modelCode')} {u.get('usage')}" for u in lim.get("usageDetails", []))
-            rows.append({"name": f"MCP 工具（每 {lim.get('number')} {unit} {total} 次）", "used": f"{used} 次",
+            rows.append({"name": (f"MCP 工具（每{unit} {total} 次）" if lim.get("number") == 1 else f"MCP 工具（每 {lim.get('number')} {unit} {total} 次）"), "used": f"{used} 次",
                          "remaining_pct": round(rem / total * 100) if total else None,
                          "detail": f"剩 {rem} 次 · {detail}", "reset": fmt_ms(reset, now) if reset else "?"})
     order = {"5 小时窗口": 0}
