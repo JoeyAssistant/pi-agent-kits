@@ -15,6 +15,6 @@
     "resolveJsonModule": true,
     "isolatedModules": true
   },
-  "include": ["extensions/pi-mesh/**/*.ts"],
+  "include": ["extensions/pi-mesh/**/*.ts", "extensions/quota-guard/**/*.ts"],
   "exclude": ["node_modules", "extensions/pi-mesh/test/e2e"]
 }
