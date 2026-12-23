@@ -1,9 +1,11 @@
 {
   "name": "pi-agent-kits",
   "version": "0.1.0",
-  "description": "Personal pi coding agent kit: background commands (bg), session trace viewer (/trace), prompt templates, and the prompt-writer skill.",
+  "description": "Personal pi coding agent kit: background commands (bg), session trace viewer (/trace), pi-mesh peer messaging, prompt templates, and the prompt-writer skill.",
   "license": "MIT",
-  "keywords": ["pi-package"],
+  "keywords": [
+    "pi-package"
+  ],
   "repository": {
     "type": "git",
     "url": "https://github.com/JoeyAssistant/pi-agent-kits"
@@ -13,8 +15,30 @@
     "@earendil-works/pi-ai": "*"
   },
   "pi": {
-    "extensions": ["./extensions/bg/index.ts", "./extensions/trace/index.ts", "./extensions/session-title/index.ts"],
-    "prompts": ["./prompts/*.md"],
-    "skills": ["./skills"]
+    "extensions": [
+      "./extensions/bg/index.ts",
+      "./extensions/trace/index.ts",
+      "./extensions/session-title/index.ts",
+      "./extensions/pi-mesh/index.ts"
+    ],
+    "prompts": [
+      "./prompts/*.md"
+    ],
+    "skills": [
+      "./skills"
+    ]
+  },
+  "scripts": {
+    "check": "tsc --noEmit",
+    "test": "vitest run",
+    "test:e2e": "node extensions/pi-mesh/test/e2e/two-nodes.mjs",
+    "prepublishOnly": "npm run check && npm test"
+  },
+  "devDependencies": {
+    "@earendil-works/pi-coding-agent": "1.8.0",
+    "@types/node": "^24.0.0",
+    "typescript": "^5.9.0",
+    "typebox": "^1.0.0",
+    "vitest": "^3.0.0"
   }
 }

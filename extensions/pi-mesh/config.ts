@@ -1,0 +1,156 @@
+/**
+ * Configuration resolution: home directory, node name/enablement, limits, token material.
+ * Precedence for the node switch (any one enables node mode):
+ *   1. `/mesh start [name]` (runtime)
+ *   2. `--mesh-name <name>` CLI flag (recommended for daemons; needs no project trust)
+ *   3. settings `mesh: { enabled: true, name: "..." }` (user or trusted project settings)
+ * Environment variables are deliberately NOT a switch (subagents inherit them).
+ */
+import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
+import { DEFAULT_LIMITS, type Limits } from "./protocol.js";
+
+export type PeerToolPolicy = "all" | "readonly" | "none" | string[];
+
+export interface MeshSettings {
+  enabled?: boolean;
+  name?: string;
+  debug?: boolean;
+  peerTools?: PeerToolPolicy;
+  limits?: Partial<Limits>;
+}
+
+export interface MeshConfig {
+  nodeEnabled: boolean;
+  name: string;
+  home: string;
+  limits: Limits;
+  debug: boolean;
+  peerTools: PeerToolPolicy;
+  logFile: string;
+}
+
+export const NAME_RE = /^[a-z][a-z0-9-]{0,63}$/;
+
+/** Tools a peer-originated run may use under the "readonly" policy. */
+export const READONLY_TOOLS = ["read", "grep", "find", "ls"];
+
+export function resolveHome(env: NodeJS.ProcessEnv = process.env): string {
+  if (env.PI_MESH_HOME) return env.PI_MESH_HOME;
+  const agentDir = env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent");
+  return join(agentDir, "mesh");
+}
+
+export function readSettings(raw: unknown): MeshSettings {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const m = raw as Record<string, unknown>;
+  const out: MeshSettings = {};
+  if (typeof m.enabled === "boolean") out.enabled = m.enabled;
+  if (typeof m.name === "string") out.name = m.name;
+  if (typeof m.debug === "boolean") out.debug = m.debug;
+  const pt = m.peerTools;
+  if (pt === "all" || pt === "readonly" || pt === "none") out.peerTools = pt;
+  else if (Array.isArray(pt) && pt.every((x) => typeof x === "string")) out.peerTools = pt as string[];
+  if (m.limits && typeof m.limits === "object" && !Array.isArray(m.limits)) {
+    const l: Partial<Limits> = {};
+    for (const [k, v] of Object.entries(m.limits as Record<string, unknown>)) {
+      if (typeof v === "number" && Number.isFinite(v) && v > 0 && k in DEFAULT_LIMITS) (l as Record<string, number>)[k] = v;
+    }
+    out.limits = l;
+  }
+  return out;
+}
+
+export function resolveLimits(overrides?: Partial<Limits>): Limits {
+  return { ...DEFAULT_LIMITS, ...(overrides ?? {}) };
+}
+
+/** Derive the default node name from a cwd: last path segment, lower-cased, sanitized. */
+export function nameFromCwd(cwd: string): string {
+  const base = cwd.replace(/\/+$/, "").split("/").pop() ?? "node";
+  const clean = base.toLowerCase().replace(/[^a-z0-9-]/g, "-").replace(/^[^a-z]+/, "").slice(0, 64);
+  return clean || "node";
+}
+
+export interface ResolveInput {
+  flagName?: string;
+  settings?: unknown;
+  runtime?: { enabled: boolean; name?: string } | null;
+  cwd: string;
+  env?: NodeJS.ProcessEnv;
+  selfName?: string;
+}
+
+export function resolveConfig(input: ResolveInput): MeshConfig {
+  const env = input.env ?? process.env;
+  const s = readSettings(input.settings);
+  const home = resolveHome(env);
+  let name = input.runtime?.name ?? input.flagName ?? s.name ?? input.selfName ?? nameFromCwd(input.cwd);
+  const enabled = input.runtime?.enabled ?? (input.flagName ? true : (s.enabled ?? false));
+  if (!NAME_RE.test(name)) name = nameFromCwd("/" + name);
+  return {
+    nodeEnabled: enabled,
+    name,
+    home,
+    limits: resolveLimits(s.limits),
+    debug: s.debug ?? false,
+    peerTools: s.peerTools ?? "readonly",
+    logFile: join(home, "logs", `${name}.log`),
+  };
+}
+
+// ── Paths & token material ─────────────────────────────────────────────────
+
+export interface NodePaths { dir: string; record: string; sock: string; token: string; log: string }
+
+export function nodePaths(home: string, name: string): NodePaths {
+  const dir = join(home, "nodes");
+  return { dir, record: join(dir, `${name}.json`), sock: join(dir, `${name}.sock`), token: join(dir, `${name}.token`), log: join(home, "logs", `${name}.log`) };
+}
+
+export function ensureDir(path: string): void {
+  mkdirSync(path, { recursive: true, mode: 0o700 });
+  try { chmodSync(path, 0o700); } catch { /* best effort */ }
+}
+
+/** Create the node's auth token once; later calls return the existing one. Always 0600. */
+export function ensureToken(path: string): string {
+  ensureDir(dirname(path));
+  if (existsSync(path)) {
+    const t = readFileSync(path, "utf8").trim();
+    if (t.length >= 16) { try { chmodSync(path, 0o600); } catch { /* ignore */ } return t; }
+  }
+  const token = Buffer.from(crypto.getRandomValues(new Uint8Array(24))).toString("hex");
+  atomicWrite(path, token + "\n", 0o600);
+  return token;
+}
+
+/** Write a file atomically with an explicit mode (tmp + rename in the same directory). */
+export function atomicWrite(path: string, content: string, mode: number): void {
+  const tmp = `${path}.${process.pid}.tmp`;
+  closeSync(openSync(tmp, "w", mode));
+  writeFileSync(tmp, content);
+  chmodSync(tmp, mode);
+  renameSync(tmp, path);
+}
+
+/** Tools allowed for a peer-originated run under the given policy. */
+export function allowedTools(policy: PeerToolPolicy, active: string[]): string[] {
+  if (policy === "all") return active;
+  if (policy === "none") return [];
+  const allow = policy === "readonly" ? READONLY_TOOLS : policy;
+  return active.filter((t) => allow.includes(t));
+}
+
+/** System prompt fragment appended to peer-originated runs. */
+export function peerSystemPrompt(from: string, requestId: string): string {
+  return [
+    `<pi-mesh-peer from="${from}" request="${requestId}">`,
+    "这条请求来自同机的另一个 pi 节点（同事 agent），不是用户本人。规则：",
+    "1. 把它当作同事的工作请求来回答，回复会被原样送回给对方节点；",
+    "2. 不要以用户口吻说话，不要向飞书/终端用户提问；",
+    "3. 除非请求明确要求读写文件或执行命令，否则只用已提供的信息回答；",
+    "</pi-mesh-peer>",
+  ].join("\n");
+}
