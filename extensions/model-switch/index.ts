@@ -21,13 +21,12 @@ export default function modelSwitch(pi: ExtensionAPI): void {
     name: "switch_model",
     label: "切换模型",
     description: [
-      "切换当前会话的模型（保留上下文），用于按任务难度匹配模型、节省额度：",
-      "简单、短、机械的任务（改格式、查一个值、总结一小段、回答一句话）切到 Flash；",
-      "复杂推理、长任务、多步工具调用切到高级模型（glm-5.4 / MiniMax-M4）。",
-      "只在任务难度明显变化时切换，并说明理由；同一任务中途不要反复切换。",
+      "切换当前会话的模型（保留上下文）。",
+      "传入 provider/id 或模型 id，解析规则与 /model 一致；解析失败会返回可用列表。",
+      "何时切换、切到哪个由用户的系统提示或 settings（modelSwitch.allow / confirm）决定；本工具只负责执行、通知并记录切换。",
     ].join(""),
     parameters: Type.Object({
-      model: Type.String({ description: '目标模型："provider/id"（如 minimax-cn/MiniMax-M3.1-Flash）或模型 id（如 glm-5.3-flash）' }),
+      model: Type.String({ description: '目标模型："provider/id"（如 anthropic/claude-sonnet-4-5）或裸模型 id（如 claude-sonnet-4-5）' }),
       reason: Type.String({ description: "一句话说明为什么现在切换（会展示给用户）" }),
     }),
     async execute(_id, p, _signal, _onUpdate, ctx) {

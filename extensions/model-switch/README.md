@@ -1,12 +1,12 @@
 # model-switch
 
-> 让 agent 按任务难度自己切模型：简单任务用 Flash，复杂任务用高级模型——把每一个 token 用在点上。
+> 让 agent 自己切会话模型——通用机制，不带任何模型策略；策略写在用户的 profile / AGENTS.md，护栏写在 settings。
 
 给 pi 注册一个工具 `switch_model(model, reason)`：
 
-- `model` 写 `provider/id`（如 `minimax-cn/MiniMax-M3.1-Flash`）或模型 id（如 `glm-5.3-flash`），解析规则与 `/model` 一致
+- `model` 写 `provider/id`（如 `anthropic/claude-sonnet-4-5`）或模型 id（如 `claude-sonnet-4-5`），解析规则与 `/model` 一致，解析失败会返回可用列表
 - 切换 = `pi.setModel()`，保留会话上下文；切换时通知用户并在对话记录里写一条 `model-switch` 条目（含原因）
-- 工具描述里写明了切换准则：简单、短、机械的任务切 Flash；复杂推理、长任务切高级模型；同一任务中途不反复切换
+- 何时切换、切到哪个模型，由用户的系统提示（profile / AGENTS.md）或 settings 决定——工具本身不内置任何模型选用策略
 
 ## ⚙️ Settings
 
@@ -21,3 +21,4 @@
 
 - 切换只影响当前会话，不改默认模型；想改默认用 `/model` 或 settings
 - "任务难度"由 agent 判断；配额维度的自动切换见 `quota-guard`
+- 工具描述刻意保持 provider 中立：面向公开发布，个人模型策略不进通用工具
