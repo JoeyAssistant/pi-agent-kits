@@ -56,6 +56,16 @@ export function resolveTarget(input: string, available: ModelRef[], find: (provi
   return { ok: false, error: `「${t.id}」匹配多个：${hits.map(ref).join(" · ")}` };
 }
 
+/**
+ * Models the session may use (#11): the scope (`--models` / `enabledModels`, what `/model` lists first) when one is
+ * configured, intersected with the available catalogue; the whole catalogue when there is no scope.
+ */
+export function usableModels(all: ModelRef[], scoped: readonly ModelRef[]): ModelRef[] {
+  if (!scoped.length) return all;
+  const inScope = new Set(scoped.map((m) => ref(m).toLowerCase()));
+  return all.filter((m) => inScope.has(ref(m).toLowerCase()));
+}
+
 export function isAllowed(m: ModelRef, allow: string[] | undefined): boolean {
   if (!allow || allow.length === 0) return true;
   return allow.some((a) => a.toLowerCase() === ref(m).toLowerCase());

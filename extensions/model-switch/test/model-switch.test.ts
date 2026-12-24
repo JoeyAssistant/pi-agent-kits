@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import modelSwitch from "../index.js";
-import { isAllowed, needsConfirm, parseTarget, readSettings, resolveTarget } from "../policy.js";
+import { isAllowed, needsConfirm, parseTarget, readSettings, ref, resolveTarget, usableModels, type ModelRef } from "../policy.js";
 
 const catalog = [
   { provider: "zai-coding-cn", id: "glm-5.4" }, { provider: "zai-coding-cn", id: "glm-5.3" }, { provider: "zai-coding-cn", id: "glm-5.3-flash" },
@@ -30,13 +30,19 @@ describe("policy", () => {
     expect(readSettings({ allow: ["a/b", "bad", 3], confirm: ["c/d"] })).toEqual({ allow: ["a/b"], confirm: ["c/d"] });
     expect(readSettings("x")).toEqual({});
   });
+  it("regression (#11): usableModels = the scope ∩ catalogue, or the whole catalogue without a scope", () => {
+    const scope = [catalog[0]!, catalog[4]!];
+    expect(usableModels(catalog, [])).toEqual(catalog);
+    expect(usableModels(catalog, scope)).toEqual(scope);
+    expect(usableModels(catalog, [{ provider: "zai-coding-cn", id: "GLM-5.4" }, { provider: "gone", id: "x" }])).toEqual([catalog[0]]); // case-insensitive; stale scope entries drop out
+  });
 });
 
 describe("tool with fake pi", () => {
-  let tools: Map<string, any>; let setModel: ReturnType<typeof vi.fn>; let sent: any[]; let notes: string[]; let settings: unknown; let current: any;
-  const ctx = () => ({ model: current, modelRegistry: { getAvailable: () => catalog, find }, ui: { notify: (m: string) => notes.push(m) } });
+  let tools: Map<string, any>; let setModel: ReturnType<typeof vi.fn>; let sent: any[]; let notes: string[]; let settings: unknown; let current: any; let scope: Array<{ model: any }>;
+  const ctx = () => ({ model: current, modelRegistry: { getAvailable: () => catalog, find }, scopedModels: scope, ui: { notify: (m: string) => notes.push(m) } });
   beforeEach(() => {
-    tools = new Map(); setModel = vi.fn().mockImplementation(async (m: any) => { current = m; return true; }); sent = []; notes = []; settings = {}; current = { provider: "zai-coding-cn", id: "glm-5.4" };
+    tools = new Map(); setModel = vi.fn().mockImplementation(async (m: any) => { current = m; return true; }); sent = []; notes = []; settings = {}; current = { provider: "zai-coding-cn", id: "glm-5.4" }; scope = [];
     modelSwitch({ getSettings: () => settings, registerTool: (t: any) => tools.set(t.name, t), setModel, sendMessage: (m: any) => sent.push(m) } as any);
   });
   afterEach(() => vi.restoreAllMocks());
@@ -64,5 +70,20 @@ describe("tool with fake pi", () => {
     setModel.mockResolvedValueOnce(false);
     expect((await run("minimax-cn/MiniMax-M4")).content[0].text).toMatch(/未配置凭证/);
     expect(setModel).toHaveBeenCalledTimes(1);
+  });
+  it("regression (#11): with a model scope (--models / enabledModels) only scoped models are resolvable, like /model", async () => {
+    scope = [{ model: catalog[0] }, { model: catalog[4] }]; // glm-5.4 · MiniMax-M3.1-Flash
+    expect((await run("minimax-cn/MiniMax-M4")).content[0].text).toBe("❌ minimax-cn/MiniMax-M4 不在本会话的模型范围内（--models / enabledModels）。可用：zai-coding-cn/glm-5.4 · minimax-cn/MiniMax-M3.1-Flash");
+    expect((await run("MiniMax-M4")).content[0].text).toMatch(/^❌ 找不到模型「MiniMax-M4」。可用：zai-coding-cn\/glm-5\.4 · minimax-cn\/MiniMax-M3\.1-Flash$/);
+    expect((await run("nope/x")).content[0].text).toMatch(/❌ 找不到模型 nope\/x/); // not a real model: the plain error, not "out of scope"
+    expect(setModel).not.toHaveBeenCalled();
+    expect((await run("MiniMax-M3.1-Flash")).content[0].text).toMatch(/^🔁 模型已切到 minimax-cn\/MiniMax-M3\.1-Flash/);
+    expect(setModel).toHaveBeenCalledTimes(1);
+    expect(notes[0]).toContain("MiniMax-M3.1-Flash");
+  });
+  it("regression (#11): a scope that names nothing leaves nothing to switch to", async () => {
+    scope = [{ model: { provider: "gone", id: "x" } }];
+    expect((await run("minimax-cn/MiniMax-M4")).content[0].text).toMatch(/^❌ minimax-cn\/MiniMax-M4 不在本会话的模型范围内.*可用：$/);
+    expect(setModel).not.toHaveBeenCalled();
   });
 });
