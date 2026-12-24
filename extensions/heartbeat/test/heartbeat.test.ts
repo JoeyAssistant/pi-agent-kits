@@ -109,7 +109,7 @@ describe("job scoping", () => {
     } as any);
     await handlers["session_start"]![0]!({}, { isIdle: () => true, cwd: dir, model: { provider: "x", id: "y" } });
     await vi.advanceTimersByTimeAsync(60_000);
-    expect(sent[0].m.details.job).toBe("repo-job");
+    expect(sent[0].details.job).toBe("repo-job");
     rmSync(dir, { recursive: true, force: true });
   });
 });
