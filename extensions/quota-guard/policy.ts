@@ -14,8 +14,10 @@ export interface SwitchRule {
 
 export interface QuotaGuardSettings {
   enabled?: boolean;
-  /** Seconds to reuse the last quota report. Default 60. */
+  /** Seconds to reuse the last quota report — or the memory of a failed fetch. Default 60. */
   cacheTtlSec?: number;
+  /** Never switch while the fallback provider has ≤ this percentage left in any window. Default 5. */
+  fallbackMinRemaining?: number;
   rules?: Array<Partial<SwitchRule>>;
 }
 
@@ -25,13 +27,15 @@ export const DEFAULT_RULES: readonly SwitchRule[] = [
 ];
 
 export const DEFAULT_CACHE_TTL_SEC = 60;
+export const DEFAULT_FALLBACK_MIN_REMAINING = 5;
 
 export function readSettings(raw: unknown): QuotaGuardSettings {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
   const m = raw as Record<string, unknown>;
   const out: QuotaGuardSettings = {};
   if (typeof m.enabled === "boolean") out.enabled = m.enabled;
-  if (typeof m.cacheTtlSec === "number" && m.cacheTtlSec >= 0) out.cacheTtlSec = m.cacheTtlSec;
+  if (typeof m.cacheTtlSec === "number" && Number.isFinite(m.cacheTtlSec) && m.cacheTtlSec >= 0) out.cacheTtlSec = m.cacheTtlSec;
+  if (typeof m.fallbackMinRemaining === "number" && Number.isFinite(m.fallbackMinRemaining) && m.fallbackMinRemaining >= 0 && m.fallbackMinRemaining <= 100) out.fallbackMinRemaining = m.fallbackMinRemaining;
   if (Array.isArray(m.rules)) out.rules = m.rules.filter((r): r is Partial<SwitchRule> => !!r && typeof r === "object");
   return out;
 }
@@ -105,3 +109,32 @@ export function remainingFor(report: QuotaLimit[], rule: SwitchRule): number | n
   const l = report.find((x) => x.kind === "tokens" && x.window === rule.limit);
   return l?.remainingPct ?? null;
 }
+
+// ── MiniMax remains report ─────────────────────────────────────────────────
+
+/**
+ * Parse `GET /v1/token_plan/remains` (MiniMax Coding Plan) into the same normalized shape. Only the `general` plan
+ * counts: it is the pool the text models draw from, while video / speech / music / image are separate quotas whose
+ * emptiness must not veto a model switch. `current_interval_*` is the rolling short window, `current_weekly_*` the week.
+ */
+export function parseMiniMaxRemains(json: unknown, now = Date.now()): QuotaReport {
+  const rows = (json as { model_remains?: unknown[] } | null)?.model_remains;
+  const limits: QuotaLimit[] = [];
+  for (const r of Array.isArray(rows) ? rows : []) {
+    const m = r as Record<string, unknown>;
+    if (m.model_name !== "general") continue;
+    if (typeof m.current_interval_remaining_percent === "number") limits.push({ kind: "tokens", window: "window5h", usedPct: 100 - m.current_interval_remaining_percent, remainingPct: m.current_interval_remaining_percent, nextResetTime: m.end_time as number | undefined });
+    if (typeof m.current_weekly_remaining_percent === "number") limits.push({ kind: "tokens", window: "weekly", usedPct: 100 - m.current_weekly_remaining_percent, remainingPct: m.current_weekly_remaining_percent, nextResetTime: m.weekly_end_time as number | undefined });
+  }
+  return { limits, fetchedAt: now };
+}
+
+/** Lowest remaining percentage across a report's token limits (null when it has none): a fallback needs room in every window. */
+export function minRemaining(limits: QuotaLimit[]): number | null {
+  const vals = limits.flatMap((l) => (l.kind === "tokens" && typeof l.remainingPct === "number" ? [l.remainingPct] : []));
+  return vals.length ? Math.min(...vals) : null;
+}
+
+/** A rule is actionable only when both sides have a quota source: the watched provider to trigger on, the fallback to check first. */
+export const isSupported = (rule: SwitchRule, providers: readonly string[]): boolean =>
+  providers.includes(rule.provider) && providers.includes(rule.switchTo.provider);
