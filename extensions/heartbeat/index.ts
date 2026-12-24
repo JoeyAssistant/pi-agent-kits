@@ -7,6 +7,8 @@
  * the previous one afterwards. Never fires while the agent is busy — it retries a few minutes later.
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { Type } from "typebox";
 
 export interface HeartbeatJob {
@@ -82,9 +84,21 @@ export default function heartbeat(pi: ExtensionAPI): void {
   let timer: NodeJS.Timeout | null = null;
   let pending: { job: HeartbeatJob; tries: number } | null = null;
   let restore: { provider: string; id: string } | null = null;
-  let ctxRef: { isIdle(): boolean; model?: { provider: string; id: string } } | null = null;
+  let ctxRef: { isIdle(): boolean; cwd?: string; model?: { provider: string; id: string } } | null = null;
 
-  const settingsOf = (): HeartbeatSettings => readSettings((pi.getSettings() as Record<string, unknown> | undefined)?.heartbeat);
+  /** Jobs are scoped per repo: `<cwd>/.pi/heartbeat.json` wins over global settings.
+   *  Rationale: global jobs would fire in *every* pi session on the machine (chief, experts, one-off runs).
+   *  A repo-local file keeps each agent's rhythm to itself. */
+  const settingsOf = (): HeartbeatSettings => {
+    const cwd = ctxRef?.cwd;
+    if (cwd) {
+      const file = join(cwd, ".pi", "heartbeat.json");
+      if (existsSync(file)) {
+        try { return readSettings(JSON.parse(readFileSync(file, "utf8"))); } catch { /* fall through */ }
+      }
+    }
+    return readSettings((pi.getSettings() as Record<string, unknown> | undefined)?.heartbeat);
+  };
 
   const log = (ev: string, data: Record<string, unknown>) => {
     try { console.error(`[heartbeat] ${ev} ${JSON.stringify(data)}`); } catch { /* ignore */ }

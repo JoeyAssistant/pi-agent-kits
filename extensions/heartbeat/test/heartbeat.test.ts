@@ -1,4 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import heartbeat, { isJob, msUntilNext, parseAt, parseModel, readSettings } from "../index.js";
 
 describe("schedule math", () => {
@@ -89,5 +92,24 @@ describe("extension with fake pi", () => {
     await cmd.handler("run nope", cctx);
     expect(said.at(-1)).toContain("没有名为");
     expect((await tools.get("heartbeat_next").execute("c", {}, undefined, undefined, {})).content[0].text).toContain("brief 07:30");
+  });
+});
+
+describe("job scoping", () => {
+  it("prefers <cwd>/.pi/heartbeat.json over global settings", async () => {
+    vi.useFakeTimers(); vi.setSystemTime(new Date(2026, 11, 24, 7, 29, 50));
+    const handlers: Record<string, Function[]> = {}; const sent: any[] = [];
+    const dir = mkdtempSync(join(tmpdir(), "hb-")); mkdirSync(join(dir, ".pi"), { recursive: true });
+    writeFileSync(join(dir, ".pi", "heartbeat.json"), JSON.stringify({ jobs: [{ name: "repo-job", at: "07:30", prompt: "repo" }] }));
+    heartbeat({
+      on: (ev: string, h: Function) => { (handlers[ev] ??= []).push(h); },
+      registerTool: () => {}, registerCommand: () => {},
+      getSettings: () => ({ heartbeat: { jobs: [{ name: "global-job", at: "07:30", prompt: "global" }] } }),
+      setModel: async () => true, sendMessage: (m: any) => sent.push(m),
+    } as any);
+    await handlers["session_start"]![0]!({}, { isIdle: () => true, cwd: dir, model: { provider: "x", id: "y" } });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(sent[0].m.details.job).toBe("repo-job");
+    rmSync(dir, { recursive: true, force: true });
   });
 });
