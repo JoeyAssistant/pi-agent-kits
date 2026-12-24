@@ -23,7 +23,7 @@
 | **注入** | 对方的提问以 custom message 进入本节点：`[mesh from:hub] 问题`，LLM 看到"同事来信"系统提示 |
 | **回复** | 在 `agent_settled` 取最后一条 assistant 文本，原样送回提问方；回复按来源路由，**绝不串台** |
 | **排队** | 一个节点一次只跑一个 peer run；忙则进有界 FIFO，回执带位置 `queued · 第 N 位` |
-| **安全** | 收到 peer 消息的 run 默认只保留只读工具（`read/grep/find/ls`），run 结束恢复；hop ≤ 2；每节点速率/并发上限 |
+| **安全** | 收到 peer 消息的 run 默认只保留只读工具（`read/grep/find/ls`），run 结束恢复；hop ≤ 2；每节点速率/并发上限；`auth` 行可带本节点名（可选，向后兼容），之后该连接的 `from` 必须与之一致，否则断开（`from_mismatch`）——换 `from` 绕不过限流 |
 
 协议细节见 [protocol.ts](./protocol.ts)，设计决策见 [docs/adr](./docs/adr)。
 

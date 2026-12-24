@@ -3,18 +3,21 @@ import { createConnection } from "node:net";
 import { existsSync, statSync } from "node:fs";
 import { Inbox, type InboxController, type InboxRequest, type TellRequest } from "../inbox.js";
 import { nodePaths } from "../config.js";
-import { cleanup, fastLimits, rawClient, sleep, tmpHome, type RawClient } from "./helpers.js";
+import { cleanup, fastLimits, rawClient, sleep, tmpHome, waitFor, type RawClient } from "./helpers.js";
 
 class FakeController implements InboxController {
   idle = true;
   started: InboxRequest[] = [];
   tells: TellRequest[] = [];
   aborted = 0;
-  isIdle() { return this.idle; }
+  /** Simulate a host whose ctx went stale (e.g. after /reload): the controller throws instead of answering. */
+  throwIdle = false;
+  throwInfo = false;
+  isIdle() { if (this.throwIdle) throw new Error("stale ctx: session is gone"); return this.idle; }
   startAsk(req: InboxRequest) { this.started.push(req); this.idle = false; }
   startTell(req: TellRequest) { this.tells.push(req); }
   abortCurrent() { this.aborted++; this.idle = true; return true; }
-  info() { return { cwd: "/fake", model: "fake/m" }; }
+  info() { if (this.throwInfo) throw new Error("stale ctx: session is gone"); return { cwd: "/fake", model: "fake/m" }; }
 }
 
 describe("Inbox", () => {
@@ -139,7 +142,7 @@ describe("Inbox", () => {
     c3.send({ type: "cancel", id: "t1" });
     expect(await c3.next((m) => m.type === "receipt")).toMatchObject({ id: "t1", disposition: "canceled" });
     expect(inbox.queueLength).toBe(0);
-    expect(inbox.stats().inflight).toEqual({ hub: 1 }); // a1 still running
+    expect(inbox.stats().inflight).toEqual({ "anon#1": 1 }); // a1 (on the first connection) still running
     c1.send({ type: "cancel", id: "a1" });
     expect(await c1.next((m) => m.type === "receipt")).toMatchObject({ id: "a1", disposition: "canceled" });
     expect(ctl.aborted).toBe(1);
@@ -163,18 +166,102 @@ describe("Inbox", () => {
     expect(await c.next((m) => m.type === "error")).toMatchObject({ id: "a6", code: "too_many_inflight" });
   });
 
-  it("rate limit: admitted messages count per sender; a different sender is unaffected", async () => {
+  it("rate limit: buckets are per connection identity; two authenticated peers are independent", async () => {
     const ctl2 = new FakeController();
     const sock2 = nodePaths(home, "r").sock;
     const inbox2 = new Inbox({ sock: sock2, token, name: "r", limits: fastLimits({ ratePerMin: 3, maxQueue: 10 }), controller: ctl2, log: () => {} });
     await inbox2.listen();
     try {
-      const c = await rawClient(sock2, token); clients.push(c);
+      const c = await rawClient(sock2, token, "x"); clients.push(c);
       const seen: string[] = [];
       for (let i = 1; i <= 5; i++) { c.send({ type: "tell", id: `t${i}`, message_id: `m${i}`, from: "x", text: "n" }); const m = await c.next((x: any) => x.type === "receipt" || x.type === "error"); seen.push(m.type === "error" ? m.code : m.disposition); }
       expect(seen).toEqual(["handled", "handled", "handled", "rate_limited", "rate_limited"]);
-      c.send({ type: "tell", id: "ty", message_id: "my", from: "y", text: "n" });
-      expect(await c.next((m: any) => m.type === "receipt")).toMatchObject({ disposition: "handled" });
+      const c2 = await rawClient(sock2, token, "y"); clients.push(c2); // a genuinely different peer
+      c2.send({ type: "tell", id: "ty", message_id: "my", from: "y", text: "n" });
+      expect(await c2.next((m: any) => m.type === "receipt")).toMatchObject({ disposition: "handled" });
+    } finally { await inbox2.close(); }
+  });
+
+  it("regression (#5): rotating `from` on one connection buys nothing — same rate bucket, same in-flight cap", async () => {
+    const ctl2 = new FakeController();
+    const sock2 = nodePaths(home, "s").sock;
+    const inbox2 = new Inbox({ sock: sock2, token, name: "s", limits: fastLimits({ ratePerMin: 3, rateWindowMs: 300, maxQueue: 10, maxInflightPerPeer: 2 }), controller: ctl2, log: () => {} });
+    await inbox2.listen();
+    try {
+      const c = await rawClient(sock2, token); clients.push(c); // legacy client: no name at auth
+      const seen: string[] = [];
+      for (let i = 1; i <= 5; i++) {
+        c.send({ type: "tell", id: `t${i}`, message_id: `m${i}`, from: `alias${i}`, text: "n" });
+        const m = await c.next((x: any) => x.type === "receipt" || x.type === "error");
+        seen.push(m.type === "error" ? m.code : m.disposition);
+      }
+      expect(seen).toEqual(["handled", "handled", "handled", "rate_limited", "rate_limited"]);
+      expect(inbox2.stats().rateKeys).toBe(1); // five aliases, one bucket
+      expect(inbox2.stats().seen).toBe(3); // only the admitted ones are remembered
+
+      // in-flight cap: host busy, two asks queued under two different names, the third is refused
+      await sleep(350); // let the rate window lapse, so the refusals below come from the in-flight cap
+      ctl2.idle = false;
+      for (const [id, from] of [["a1", "x"], ["a2", "y"]] as const) {
+        c.send({ type: "ask", id, message_id: id, from, text: "q" });
+        expect(await c.next((m: any) => m.type === "receipt" || m.type === "error")).toMatchObject({ id, disposition: "queued" });
+      }
+      expect(inbox2.stats().inflight).toEqual({ "anon#1": 2 }); // two aliases, one bucket
+      c.send({ type: "ask", id: "a3", message_id: "a3", from: "z", text: "q" });
+      expect(await c.next((m: any) => m.type === "receipt" || m.type === "error")).toMatchObject({ id: "a3", code: "too_many_inflight" });
+    } finally { await inbox2.close(); }
+  });
+
+  it("regression (#5): a connection that authenticated as `hub` cannot speak as anybody else", async () => {
+    const c = await rawClient(sock, token, "hub"); clients.push(c);
+    tell(c, "t1", "hub");
+    expect(await c.next((m) => m.type === "receipt")).toMatchObject({ id: "t1", disposition: "handled" });
+    ask(c, "a1", "delta");
+    expect(await c.next((m) => m.type === "error")).toMatchObject({ id: "a1", code: "unauthorized" });
+    expect(events).toContain("from_mismatch");
+    await waitFor(() => inbox.stats().conns === 0); // the impersonating connection is dropped
+  });
+
+  it("regression (#5): an auth name that is this node's own, or that verifyPeer refuses, is rejected", async () => {
+    const authAs = async (name: string, target = sock) => {
+      const s = createConnection(target);
+      await new Promise<void>((r) => s.on("connect", () => r()));
+      s.write(JSON.stringify({ type: "auth", token, name }) + "\n");
+      const m = await new Promise<any>((r) => s.once("data", (d) => r(JSON.parse(d.toString().split("\n")[0] ?? ""))));
+      s.destroy();
+      return m;
+    };
+    expect(await authAs("n")).toMatchObject({ type: "error", code: "unauthorized" }); // "n" is this inbox
+    expect(events).toContain("auth_name_rejected");
+
+    const ctl2 = new FakeController();
+    const sock2 = nodePaths(home, "v").sock;
+    const inbox2 = new Inbox({ sock: sock2, token, name: "v", limits, controller: ctl2, log: () => {}, verifyPeer: (n) => n === "hub" });
+    await inbox2.listen();
+    try {
+      expect(await authAs("mallory", sock2)).toMatchObject({ type: "error", code: "unauthorized" });
+      expect(await authAs("hub", sock2)).toMatchObject({ type: "hello", name: "v" });
+    } finally { await inbox2.close(); }
+  });
+
+  it("regression (#5): the dedupe / rate tables expire and stay capped (a long-lived node must not grow them)", async () => {
+    const ctl2 = new FakeController();
+    const sock2 = nodePaths(home, "g").sock;
+    const lim = fastLimits({ dedupeMs: 300, rateWindowMs: 300, ratePerMin: 1000, maxQueue: 10, maxSeen: 8, maxRateKeys: 2 });
+    const inbox2 = new Inbox({ sock: sock2, token, name: "g", limits: lim, controller: ctl2, log: () => {} });
+    await inbox2.listen();
+    try {
+      const c = await rawClient(sock2, token); clients.push(c);
+      for (let i = 0; i < 20; i++) { c.send({ type: "tell", id: `t${i}`, message_id: `m${i}`, from: `p${i}`, text: "n" }); await c.next((m: any) => m.type === "receipt" || m.type === "error"); }
+      expect(inbox2.stats().seen).toBeLessThanOrEqual(8); // hard cap, whatever the alias rotation
+      expect(inbox2.stats().rateKeys).toBeLessThanOrEqual(2);
+      await sleep(400);
+      c.send({ type: "tell", id: "tlast", message_id: "mlast", from: "x", text: "n" });
+      await c.next((m: any) => m.type === "receipt");
+      expect(inbox2.stats().seen).toBe(1); // every expired entry was collected
+      expect(inbox2.stats().rateKeys).toBe(1);
+      c.send({ type: "tell", id: "tdup", message_id: "mlast", from: "x", text: "n" });
+      expect(await c.next((m: any) => m.type === "receipt" || m.type === "error")).toMatchObject({ code: "duplicate" }); // still deduped inside the window
     } finally { await inbox2.close(); }
   });
 
@@ -216,6 +303,35 @@ describe("Inbox", () => {
     expect(inbox.stats().inflight).toEqual({});
   });
 
+  it("regression: a CJK ask split across two TCP writes mid-character arrives intact (setEncoding, no per-chunk decode)", async () => {
+    const c = await client();
+    const text = "请帮我看一下今天的比赛 schedule，谢谢";
+    const line = JSON.stringify({ type: "ask", id: "a1", message_id: "a1", from: "hub", text }) + "\n";
+    const buf = Buffer.from(line, "utf8");
+    // Find the byte offset of the first CJK char and split one byte into it (3-byte sequence).
+    const cut = buf.indexOf(Buffer.from("请", "utf8")) + 1;
+    c.sock.write(buf.subarray(0, cut));
+    await sleep(15);
+    c.sock.write(buf.subarray(cut));
+    await waitFor(() => ctl.started.length === 1);
+    expect(ctl.started[0]!.text).toBe(text);
+    expect(ctl.started[0]!.text.includes("\uFFFD")).toBe(false);
+  });
+
+  it("regression: stop() (session switch / shutdown) fails the backlog with `aborted` and never starts another run", async () => {
+    const a = await client(); const b = await client();
+    await ask(a, "a1"); await waitFor(() => ctl.started.length === 1);
+    const bReply = new Promise<any>((r) => b.sock.on("data", (d) => { for (const l of d.toString().split("\n")) { if (l) { const m = JSON.parse(l); if (m.id === "a2" && m.type === "error") r(m); } } }));
+    await ask(b, "a2");
+    await waitFor(() => (events as string[]).includes("ask_queued"));
+    expect(inbox.stop()).toBeUndefined();
+    settle("done for a1");
+    const m = await bReply;
+    expect(m).toMatchObject({ type: "error", code: "aborted", id: "a2" });
+    expect(ctl.started.map((r) => r.id)).toEqual(["a1"]);
+    expect(events).toContain("queue_failed");
+  });
+
   it("startAsk throwing fails that request but keeps the inbox alive", async () => {
     ctl.startAsk = () => { throw new Error("boom"); };
     const c = await client(); ask(c, "a1");
@@ -223,6 +339,25 @@ describe("Inbox", () => {
     expect(await c.next((m) => m.type === "reply")).toMatchObject({ id: "a1", status: "failed" });
     expect(inbox.busy).toBe(false);
     expect(events).toContain("start_failed");
+  });
+
+  it("regression (#4): a controller throwing inside the data callback (stale ctx) gets `internal`, the socket is dropped, the inbox keeps serving", async () => {
+    ctl.throwIdle = true;
+    const c = await client();
+    ask(c, "a1");
+    expect(await c.next((m) => m.type === "error")).toMatchObject({ id: "a1", code: "internal" });
+    await waitFor(() => inbox.stats().conns === 0); // connection dropped, nothing leaked
+    expect(inbox.stats().inflight).toEqual({});
+    expect(events).toContain("data_handler_failed");
+    ctl.throwIdle = false;
+    const c2 = await client(); ask(c2, "a2");
+    expect(await c2.next((m) => m.type === "receipt")).toMatchObject({ id: "a2", disposition: "started" });
+    expect(ctl.started.map((r) => r.id)).toEqual(["a2"]);
+    ctl.throwInfo = true;
+    const c3 = await client(); c3.send({ type: "status" });
+    expect(await c3.next((m) => m.type === "error")).toMatchObject({ code: "internal" });
+    await waitFor(() => inbox.stats().conns === 1); // only c2's connection is left; the running ask is untouched
+    expect(inbox.busy).toBe(true);
   });
 
   it("close(): pending asks and tells get session_replaced, socket removed, idempotent", async () => {

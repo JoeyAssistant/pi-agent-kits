@@ -3,7 +3,8 @@
  * Two fake pi processes talk to each other through real Unix sockets — no LLM involved.
  */
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { createConnection } from "node:net";
 import { registerMesh } from "../node.js";
 import { nodePaths } from "../config.js";
 import { cleanup, rawClient, tmpHome, waitFor } from "./helpers.js";
@@ -17,10 +18,12 @@ function fakePi(opts: { cwd: string; flag?: string; settings?: unknown; mode?: s
   const notices: Array<[string, string | undefined]> = [];
   let activeTools = ["read", "bash", "edit", "write", "grep", "find", "ls", "peer_ask", "peer_tell", "peer_cancel", "peer_list"];
   const state = { idle: true, aborted: 0, branch: [] as any[] };
+  /** Append a session entry, as pi does for every message. Ids are what `getLeafId()` hands out and what the run marker refers to. */
+  const push = (message: any) => { const e = { id: `e${state.branch.length + 1}`, message }; state.branch = [...state.branch, e]; return e; };
   const ctx = {
     cwd: opts.cwd, mode: opts.mode ?? "tui", model: { provider: "zai-coding-cn", id: "glm-5.3" },
     isIdle: () => state.idle, abort: () => { state.aborted++; state.idle = true; },
-    sessionManager: { getBranch: () => state.branch },
+    sessionManager: { getLeafId: () => (state.branch.at(-1)?.id as string | undefined) ?? null, getBranch: () => state.branch },
     ui: { notify: (m: string, k?: string) => notices.push([m, k]), setStatus: () => {} },
   };
   const noop = () => {};
@@ -37,16 +40,19 @@ function fakePi(opts: { cwd: string; flag?: string; settings?: unknown; mode?: s
   };
   registerMesh(pi);
   const fire = async (ev: string, e: any = {}) => { const out = []; for (const h of handlers.get(ev) ?? []) out.push(await h(e, ctx)); return out; };
-  /** Simulate a run: the host would deliver the custom message, then settle with a final assistant text. */
-  const settleWith = async (text: string, aborted = false) => {
+  /**
+   * Simulate a run: the host delivers the custom message, then the run settles with a final assistant text.
+   * `text` null = the run's first LLM call failed (error assistant message, no text).
+   */
+  const settleWith = async (text: string | null, aborted = false) => {
     const custom = sent.filter((s) => s.msg.customType === "mesh-inbound").at(-1);
-    await fire("before_agent_start", { messageType: "custom", message: custom?.msg, systemPrompt: "SYS" });
+    await fire("before_agent_start", { messageType: "custom", message: custom?.msg, systemPrompt: "SYS", systemPromptOptions: { sections: {} } });
     state.idle = false;
-    state.branch = [...state.branch, { message: { role: "assistant", content: [{ type: "text", text }] } }];
+    push(text === null ? { role: "assistant", content: [], stopReason: "error", errorMessage: "provider: 401" } : { role: "assistant", content: [{ type: "text", text }] });
     state.idle = true;
     await fire("agent_settled", { type: "agent_settled", aborted });
   };
-  return { pi, fire, tools, commands, flags, sent, notices, state, ctx, settleWith, get activeTools() { return activeTools; } };
+  return { pi, fire, tools, commands, flags, sent, notices, state, ctx, settleWith, push, get activeTools() { return activeTools; } };
 }
 
 const run = async (pi: ReturnType<typeof fakePi>, tool: string, args: Record<string, unknown>) => {
@@ -55,7 +61,8 @@ const run = async (pi: ReturnType<typeof fakePi>, tool: string, args: Record<str
   return t.execute("call", args, undefined, undefined, pi.ctx) as Promise<{ content: Array<{ type: string; text: string }> }>;
 };
 const textOf = (r: { content: Array<{ type: string; text: string }> }) => r.content.map((c) => c.text).join("\n");
-const assistant = (text: string) => ({ message: { role: "assistant", content: [{ type: "text", text }] } });
+const assistant = (text: string) => ({ role: "assistant", content: [{ type: "text", text }] });
+const tokenOf = (home: string, name: string) => readFileSync(nodePaths(home, name).token, "utf8").trim();
 
 describe("extension entry (node.ts) with a fake pi", () => {
   let home!: string;
@@ -88,12 +95,12 @@ describe("extension entry (node.ts) with a fake pi", () => {
     expect(existsSync(p.sock)).toBe(false);
   });
 
-  it("peer-originated run: custom message injected, tools narrowed then restored, peer system prompt appended", async () => {
+  it("peer-originated run: custom message injected, tools narrowed then restored, peer prompt patched as one section", async () => {
     const B = fakePi({ cwd: "/w/alpha", flag: "alpha" });
     await B.fire("session_start");
     const before = B.activeTools;
     // human run → untouched
-    expect(await B.fire("before_agent_start", { messageType: "user", prompt: "hi", systemPrompt: "SYS" })).toEqual([undefined]);
+    expect(await B.fire("before_agent_start", { messageType: "user", prompt: "hi", systemPrompt: "SYS", systemPromptOptions: { sections: {} } })).toEqual([undefined]);
     expect(B.activeTools).toEqual(before);
     // peer ask arrives
     const p = nodePaths(home, "alpha");
@@ -103,11 +110,12 @@ describe("extension entry (node.ts) with a fake pi", () => {
     expect(B.sent).toHaveLength(1);
     expect(B.sent[0]!.msg).toMatchObject({ customType: "mesh-inbound", content: "[mesh from:hub] 余额？", details: { origin: "agent:hub", requestId: "a1", hop: 0, kind: "ask" } });
     expect(B.sent[0]!.opts).toEqual({ triggerTurn: true });
-    const [res] = await B.fire("before_agent_start", { messageType: "custom", message: B.sent[0]!.msg, systemPrompt: "SYS" });
-    expect(res.systemPrompt).toContain("SYS");
-    expect(res.systemPrompt).toContain("<pi-mesh-peer from=\"hub\"");
+    const opts = { sections: { rules: "R" } };
+    const [res] = await B.fire("before_agent_start", { messageType: "custom", message: B.sent[0]!.msg, systemPrompt: "SYS", systemPromptOptions: opts });
+    expect(res).toBeUndefined(); // no whole-prompt override → the prefix before the peer section stays cacheable
+    expect(opts.sections).toEqual({ rules: "R", "pi-mesh-peer": expect.stringContaining('<request from="hub" kind="ask"/>') });
     expect(B.activeTools).toEqual(["read", "grep", "find", "ls"]);
-    B.state.branch = [{ message: { role: "user", content: [{ type: "text", text: "x" }] } }, assistant("87 万")];
+    B.push({ role: "user", content: [{ type: "text", text: "x" }] }); B.push(assistant("87 万"));
     await B.fire("agent_settled", { type: "agent_settled", aborted: false });
     expect(await c.next((m) => m.type === "reply")).toMatchObject({ id: "a1", text: "87 万", status: "completed" });
     expect(B.activeTools).toEqual(before);
@@ -117,12 +125,12 @@ describe("extension entry (node.ts) with a fake pi", () => {
   it("tool policy from settings: none → peer run has no tools; all → unchanged", async () => {
     const N = fakePi({ cwd: "/w/strict", flag: "strict", settings: { peerTools: "none" } });
     await N.fire("session_start");
-    await N.fire("before_agent_start", { messageType: "custom", message: { customType: "mesh-inbound", details: { origin: "agent:x" } }, systemPrompt: "S" });
+    await N.fire("before_agent_start", { messageType: "custom", message: { customType: "mesh-inbound", details: { origin: "agent:x" } }, systemPrompt: "S", systemPromptOptions: { sections: {} } });
     expect(N.activeTools).toEqual([]);
     await N.fire("agent_settled", { aborted: false });
     const All = fakePi({ cwd: "/w/open", flag: "open", settings: { peerTools: "all" } });
     await All.fire("session_start");
-    await All.fire("before_agent_start", { messageType: "custom", message: { customType: "mesh-inbound", details: { origin: "agent:x" } }, systemPrompt: "S" });
+    await All.fire("before_agent_start", { messageType: "custom", message: { customType: "mesh-inbound", details: { origin: "agent:x" } }, systemPrompt: "S", systemPromptOptions: { sections: {} } });
     expect(All.activeTools).toContain("bash");
   });
 
@@ -133,7 +141,7 @@ describe("extension entry (node.ts) with a fake pi", () => {
     const c = await rawClient(p.sock, (await import("node:fs")).readFileSync(p.token, "utf8").trim());
     c.send({ type: "ask", id: "a1", message_id: "a1", from: "hub", text: "x" });
     await c.next((m) => m.type === "receipt");
-    await B.fire("before_agent_start", { messageType: "custom", message: B.sent[0]!.msg, systemPrompt: "S" }); // the ask run begins
+    await B.fire("before_agent_start", { messageType: "custom", message: B.sent[0]!.msg, systemPrompt: "S", systemPromptOptions: { sections: {} } }); // the ask run begins
     c.send({ type: "cancel", id: "a1" });
     expect(await c.next((m) => m.type === "receipt")).toMatchObject({ disposition: "canceled" });
     expect(B.state.aborted).toBe(1);
@@ -224,6 +232,105 @@ describe("extension entry (node.ts) with a fake pi", () => {
     await B.fire("session_shutdown"); await A.fire("session_shutdown");
   });
 
+  it("regression (#4): a late reply whose injection throws (pi inactive after /reload) is logged, never propagated", async () => {
+    const B = fakePi({ cwd: "/w/alpha", flag: "alpha" });
+    const A = fakePi({ cwd: "/w/hub", settings: { limits: { defaultAskWaitMs: 1 } } });
+    await B.fire("session_start"); await A.fire("session_start");
+    const ask = A.tools.get("peer_ask").execute("c1", { peer: "alpha", text: "slow" }, undefined, undefined, A.ctx) as Promise<any>;
+    await waitFor(() => B.sent.length === 1);
+    expect(textOf(await ask)).toMatch(/未在限定时间内回复/); // timed out → connection parked
+    // the reply arrives on the parked connection inside a socket "data" callback; pi.sendMessage now throws
+    const logFile = `${home}/logs/hub.log`;
+    const logHas = (s: string) => { try { return readFileSync(logFile, "utf8").includes(s); } catch { return false; } };
+    const send = A.pi.sendMessage;
+    A.pi.sendMessage = () => { throw new Error("assertActive: extension is no longer active"); };
+    try {
+      await B.settleWith("finally");
+      await waitFor(() => logHas("late_reply_failed")); // the write reaches A after settleWith returns, so keep the stub until here
+      expect(logHas("assertActive")).toBe(true);
+    } finally { A.pi.sendMessage = send; }
+    expect(A.notices.some(([m]) => m.includes("迟到回复"))).toBe(false); // the user is not told about a reply that never landed
+    // both nodes keep working afterwards (A's default wait is 1 ms, so this ask passes its own waitSec)
+    const again = A.tools.get("peer_ask").execute("c2", { peer: "alpha", text: "again", waitSec: 5 }, undefined, undefined, A.ctx) as Promise<any>;
+    await waitFor(() => B.sent.length === 2);
+    await B.settleWith("ok");
+    expect(textOf(await again)).toBe("ok");
+    await B.fire("session_shutdown"); await A.fire("session_shutdown");
+  });
+
+  it("regression (#6): a peer run whose LLM call failed (no assistant text) replies `failed`, never the previous turn's answer", async () => {
+    const B = fakePi({ cwd: "/w/fin", flag: "fin" });
+    await B.fire("session_start");
+    // an earlier human turn, already answered
+    B.push({ role: "user", content: [{ type: "text", text: "上一个问题" }] });
+    B.push(assistant("上一轮的答案"));
+    const p = nodePaths(home, "fin");
+    const c = await rawClient(p.sock, tokenOf(home, "fin"));
+    c.send({ type: "ask", id: "a1", message_id: "a1", from: "hub", text: "这一次的问题" });
+    await c.next((m) => m.type === "receipt");
+    await B.settleWith(null); // first LLM call fails: error assistant message without text
+    expect(await c.next((m) => m.type === "reply")).toMatchObject({ id: "a1", status: "failed", text: "" });
+    // a run that does produce text after the marker gets exactly that text
+    c.send({ type: "ask", id: "a2", message_id: "a2", from: "hub", text: "再问" });
+    await c.next((m) => m.type === "receipt" && m.id === "a2");
+    await B.settleWith("这一轮的答案");
+    expect(await c.next((m) => m.type === "reply")).toMatchObject({ id: "a2", status: "completed", text: "这一轮的答案" });
+    c.close();
+  });
+
+  it("regression (#7): the peer prompt is one named section (no systemPrompt override), identical across asks from one peer; other runs drop it", async () => {
+    const B = fakePi({ cwd: "/w/fin", flag: "fin" });
+    await B.fire("session_start");
+    const peerMsg = (from: string, kind: string, requestId: string) => ({ customType: "mesh-inbound", content: "x", details: { origin: `agent:${from}`, requestId, hop: 0, kind } });
+    const o1: { sections: Record<string, string> } = { sections: { preamble: "P", rules: "R" } };
+    const o2: { sections: Record<string, string> } = { sections: { preamble: "P", rules: "R" } };
+    expect(await B.fire("before_agent_start", { messageType: "custom", message: peerMsg("hub", "ask", "a1"), systemPrompt: "SYS", systemPromptOptions: o1 })).toEqual([undefined]);
+    await B.fire("agent_settled", { aborted: false });
+    expect(await B.fire("before_agent_start", { messageType: "custom", message: peerMsg("hub", "ask", "a2"), systemPrompt: "SYS", systemPromptOptions: o2 })).toEqual([undefined]);
+    await B.fire("agent_settled", { aborted: false });
+    // the prefix sections are untouched and the peer section is appended last (what pi's diff patches)
+    expect(o1.sections).toEqual({ preamble: "P", rules: "R", "pi-mesh-peer": expect.stringContaining('<request from="hub" kind="ask"/>') });
+    expect(o1.sections["pi-mesh-peer"]).toContain("不是用户本人");
+    expect(o1.sections["pi-mesh-peer"]).not.toContain("a1");
+    expect(o2.sections["pi-mesh-peer"]).toEqual(o1.sections["pi-mesh-peer"]); // request id is not in the prompt → no prompt change between two asks from one peer
+    const o3 = { sections: { preamble: "P", rules: "R" } };
+    await B.fire("before_agent_start", { messageType: "custom", message: peerMsg("beta", "tell", "t1"), systemPrompt: "SYS", systemPromptOptions: o3 });
+    await B.fire("agent_settled", { aborted: false });
+    expect(o3.sections).toEqual({ preamble: "P", rules: "R", "pi-mesh-peer": expect.stringContaining('<request from="beta" kind="tell"/>') });
+    // a human run (or any other custom message) never carries the peer section, even if one leaked into the options
+    const o4 = { sections: { preamble: "P", "pi-mesh-peer": "stale" } };
+    expect(await B.fire("before_agent_start", { messageType: "user", prompt: "hi", systemPrompt: "SYS", systemPromptOptions: o4 })).toEqual([undefined]);
+    expect(o4.sections).toEqual({ preamble: "P" });
+    const o5 = { sections: { preamble: "P", "pi-mesh-peer": "stale" } };
+    await B.fire("before_agent_start", { messageType: "custom", message: { customType: "other-extension", content: "x" }, systemPrompt: "SYS", systemPromptOptions: o5 });
+    expect(o5.sections).toEqual({ preamble: "P" });
+  });
+
+  it("regression (#8): a tell-triggered run keeps the hop — A tell B (0) → B ask C (1) → C tell B (2) is hop_limit_exceeded; hop resets after settle", async () => {
+    const B = fakePi({ cwd: "/w/alpha", flag: "alpha" });
+    const C = fakePi({ cwd: "/w/delta", flag: "delta" });
+    const A = fakePi({ cwd: "/w/hub" });
+    await B.fire("session_start"); await C.fire("session_start"); await A.fire("session_start");
+    expect(textOf(await run(A, "peer_tell", { peer: "alpha", text: "赛程更新" }))).toMatch(/已送达 alpha/);
+    expect(B.sent[0]!.msg.details.hop).toBe(0);
+    // B's tell-run asks C: hop 1 (before the fix a tell run had no hop and this was 0)
+    const ask = run(B, "peer_ask", { peer: "delta", text: "q" });
+    await waitFor(() => C.sent.length === 1);
+    expect(C.sent[0]!.msg.details.hop).toBe(1);
+    // C's run tells B back: hop 2 → B's inbox refuses (limit 2), so the loop cannot continue through tells
+    expect(textOf(await run(C, "peer_tell", { peer: "alpha", text: "loop" }))).toMatch(/hop_limit_exceeded/);
+    await C.settleWith("from C");
+    expect(textOf(await ask)).toBe("from C");
+    await B.settleWith("noted");
+    // B's run settled → its next ask starts a new chain at hop 0
+    const ask2 = run(B, "peer_ask", { peer: "delta", text: "q2" });
+    await waitFor(() => C.sent.length === 2);
+    expect(C.sent[1]!.msg.details.hop).toBe(0);
+    await C.settleWith("ok");
+    expect(textOf(await ask2)).toBe("ok");
+    await B.fire("session_shutdown"); await C.fire("session_shutdown"); await A.fire("session_shutdown");
+  });
+
   it("/mesh commands: status, doctor, start, stop, unknown", async () => {
     const A = fakePi({ cwd: "/w/hub" });
     await A.fire("session_start");
@@ -258,6 +365,27 @@ describe("extension entry (node.ts) with a fake pi", () => {
     await h;
     expect(A.sent.at(-1)!.msg.content).toContain("87 万");
     expect(A.sent.at(-1)!.msg.content).toContain("问 alpha：房贷余额？");
+  });
+
+  it("regression (#5): a node refuses an auth that claims its own name or a dead node's name", async () => {
+    const B = fakePi({ cwd: "/w/alpha", flag: "alpha" });
+    await B.fire("session_start");
+    const p = nodePaths(home, "alpha");
+    const tok = tokenOf(home, "alpha");
+    const authAs = async (name: string) => {
+      const s = createConnection(p.sock);
+      await new Promise<void>((r) => s.on("connect", () => r()));
+      s.write(JSON.stringify({ type: "auth", token: tok, name }) + "\n");
+      const m = await new Promise<any>((r) => s.once("data", (d) => r(JSON.parse(d.toString().split("\n")[0] ?? ""))));
+      s.destroy();
+      return m;
+    };
+    // a record left behind by a process that is gone: nobody may speak for it
+    writeFileSync(nodePaths(home, "ghost").record, JSON.stringify({ name: "ghost", instanceId: "x", pid: 999_999, startedAt: new Date().toISOString(), sock: nodePaths(home, "ghost").sock, cwd: "/gone", protocolVersion: 1, caps: [] }));
+    expect(await authAs("alpha")).toMatchObject({ type: "error", code: "unauthorized" }); // its own name
+    expect(await authAs("ghost")).toMatchObject({ type: "error", code: "unauthorized" }); // a dead node's name
+    expect(await authAs("hub")).toMatchObject({ type: "hello", name: "alpha" }); // a client-mode peer with no record is fine
+    await B.fire("session_shutdown");
   });
 
   it("error copy: asking an unknown peer tells the user how to fix it", async () => {

@@ -20,4 +20,22 @@ All notable changes to this project are documented here. The format is based on 
 - Directories 0700, files 0600, sockets same-user only; tokens never logged.
 - Malformed input never throws into the host; every outbound promise is caught.
 
+## [Unreleased] - 2026-12-25
+
+### Fixed (P0)
+- `/new` and `/resume` in rpc/daemon mode no longer hang behind the peer queue: the queue is bypassed (guard on `stop()`), so the host can always answer a session-switch command.
+- `from` and `requestId` are validated on the wire (`NAME_RE` / `ID_RE` + escaping); malformed frames are rejected instead of being logged and executed.
+- UTF-8 no longer breaks across TCP packets: the socket is set to `setEncoding("utf8")`, so Chinese text is reassembled correctly.
+
+### Fixed (P1)
+- `#4` Top-level `try/catch` around every socket `data` handler (`inbox.ts`, `client.ts`); a throwing handler now logs `data_handler_failed` / `late_reply_failed`, fails the in-flight requests and destroys the socket instead of crashing the process.
+- `#5` The `seen` / `rate` tables are swept (TTL) and capped (`maxSeen` 4096, `maxRateKeys` 1024, overridable via `mesh.limits`) — a long-lived node no longer grows them without bound. Rate-limit and in-flight buckets are keyed by connection identity (`ident`), not by the self-reported `from` string. The optional `name` field on the `auth` line pins every later `from` to that connection; a mismatch is `unauthorized` (`from_mismatch`). `verifyPeer` rejects the node's own name and names of dead records.
+- `#6` Reply attribution only accepts the assistant text produced by the current run (`lastAssistantText(ctx, runFromId)`); a missing marker returns `run_marker_missing` instead of a stale answer.
+- `#7` The peer system prompt is patched as one section (`pi-mesh-peer`) instead of replacing the whole `systemPrompt`, keeping the prompt cache warm.
+- `#8` `peer_tell` also increments the hop counter, so the hop limit covers tells.
+- Authentication carries the node name (`name`), binding a connection to one identity.
+
+### Changed
+- 78 automated tests (was 63) covering all of the above.
+
 [0.1.0]: https://github.com/JoeyAssistant/pi-agent-kits/releases/tag/pi-mesh-v0.1.0

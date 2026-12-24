@@ -5,6 +5,11 @@
  * First line on every connection must be `auth`. Notifications never get a reply.
  */
 
+/** Node name: lowercase, URL-safe, ≤ 64 chars (lives here so protocol.ts never imports config.ts). */
+export const NAME_RE = /^[a-z][a-z0-9-]{0,63}$/;
+/** Request / message ids: opaque, URL-safe, ≤ 64 chars. */
+export const ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+
 export const PROTOCOL_VERSION = 1;
 export const CAPS = ["ask", "tell", "cancel", "status"] as const;
 export const CUSTOM_TYPE = "mesh-inbound";
@@ -18,8 +23,13 @@ export interface Limits {
   maxQueue: number;
   maxInflightPerPeer: number;
   ratePerMin: number;
+  /** Sliding window of the per-sender rate limit. */
+  rateWindowMs: number;
   hopLimit: number;
   dedupeMs: number;
+  /** Hard caps on the dedupe / rate tables (a long-lived node must not grow them without bound). */
+  maxSeen: number;
+  maxRateKeys: number;
   maxTextBytes: number;
   connectMs: number;
   defaultAskWaitMs: number;
@@ -33,8 +43,11 @@ export const DEFAULT_LIMITS: Limits = {
   maxQueue: 20,
   maxInflightPerPeer: 4,
   ratePerMin: 10,
+  rateWindowMs: 60_000,
   hopLimit: 2,
   dedupeMs: 20 * 60_000,
+  maxSeen: 4096,
+  maxRateKeys: 1024,
   maxTextBytes: 32 * 1024,
   connectMs: 300,
   defaultAskWaitMs: 120_000,
@@ -42,7 +55,12 @@ export const DEFAULT_LIMITS: Limits = {
 
 // ── Inbound (client → node) ─────────────────────────────────────────────────
 
-export interface AuthMsg { type: "auth"; token: string }
+/**
+ * `name` is the sender's own node name. It lets the inbox bind every later `from` to this connection, so a socket
+ * cannot rotate identities to dodge the rate / in-flight limits. Optional: a client that omits it stays anonymous
+ * and is limited per connection instead.
+ */
+export interface AuthMsg { type: "auth"; token: string; name?: string }
 export interface AskMsg {
   type: "ask"; id: string; message_id: string; from: string; text: string;
   hop?: number; context_id?: string; timeoutMs?: number;
@@ -84,9 +102,12 @@ export function parseInbound(raw: string, limits: Limits): ParseResult {
   switch (v.type) {
     case "auth":
       if (!str(v.token) || !v.token) return { ok: false, code: "protocol_error", message: "auth requires token" };
-      return { ok: true, msg: { type: "auth", token: v.token } };
+      if (v.name !== undefined && !NAME_RE.test(v.name as string)) return { ok: false, code: "protocol_error", message: `auth name must match ${NAME_RE.source}` };
+      return { ok: true, msg: v.name === undefined ? { type: "auth", token: v.token } : { type: "auth", token: v.token, name: v.name as string } };
     case "ask":
     case "tell": {
+      if (!ID_RE.test(v.id as string) || !ID_RE.test(v.message_id as string)) return { ok: false, code: "protocol_error", message: `${v.type} id/message_id must match ${ID_RE.source}` };
+      if (!NAME_RE.test(v.from as string)) return { ok: false, code: "protocol_error", message: `${v.type} from must match ${NAME_RE.source}` };
       for (const k of ["id", "message_id", "from", "text"]) {
         if (!str(v[k]) || !(v[k] as string).length) return { ok: false, code: "protocol_error", message: `${v.type} requires ${k}` };
       }

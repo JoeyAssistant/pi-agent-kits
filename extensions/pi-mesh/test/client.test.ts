@@ -6,7 +6,7 @@ import { Inbox, type InboxController, type InboxRequest, type TellRequest } from
 import { ensureToken, nodePaths } from "../config.js";
 import { Registry, makeRecord } from "../registry.js";
 import { MeshError } from "../errors.js";
-import { cleanup, fastLimits, sleep, tmpHome, waitFor } from "./helpers.js";
+import { cleanup, fastLimits, sleep, tmpHome, version, waitFor } from "./helpers.js";
 
 class FakeController implements InboxController {
   idle = true; started: InboxRequest[] = []; tells: TellRequest[] = []; aborted = 0;
@@ -126,10 +126,39 @@ describe("client ↔ inbox integration", () => {
     srv2.close();
   });
 
+  it("regression (#5): the auth line carries our own node name, so the peer can pin `from` to this connection", async () => {
+    const firsts: any[] = [];
+    const srv = createServer((s) => { s.once("data", (d) => { firsts.push(JSON.parse(d.toString().split("\n")[0] ?? "")); s.write(JSON.stringify({ type: "hello", name: "named", protocolVersion: version, caps: [] }) + "\n"); }); });
+    const p = nodePaths(home, "named").sock; await new Promise<void>((r) => srv.listen(p, () => r()));
+    try {
+      const named = await PeerConnection.connect(p, "named", "tok", limits, () => {}, () => {}, "hub");
+      expect(firsts[0]).toEqual({ type: "auth", token: "tok", name: "hub" });
+      named.close();
+      const legacy = await PeerConnection.connect(p, "named", "tok", limits, () => {}, () => {});
+      expect(firsts[1]).toEqual({ type: "auth", token: "tok" }); // no name → the peer treats us as an anonymous connection
+      legacy.close();
+    } finally { srv.close(); }
+  });
+
   it("connection drop while waiting → offline error result (never a hang)", async () => {
     const p = askPeer(dir, "alpha", "x", { waitMs: 5000 });
     await waitFor(() => ctl.started.length === 1);
     await inbox.close();
     expect(await p).toMatchObject({ status: "error", code: "offline" });
+  });
+
+  it("regression (#4): an onLateReply that throws is caught and logged — never an unhandled error from the socket callback", async () => {
+    const events: string[] = [];
+    const bad = new PeerDirectory({
+      registry, limits, selfName: "hub", log: (ev) => events.push(ev),
+      tokenFor: (peer) => readFileSync(nodePaths(home, peer).token, "utf8").trim(),
+      onLateReply: () => { throw new Error("assertActive: extension is no longer active"); },
+    });
+    const p = askPeer(bad, "alpha", "slow", { waitMs: 100 });
+    await waitFor(() => ctl.started.length === 1);
+    expect((await p).status).toBe("timeout"); // connection parked
+    settleNow(inbox, ctl, "too late");
+    await waitFor(() => events.includes("late_reply_failed"));
+    bad.closeAll();
   });
 });

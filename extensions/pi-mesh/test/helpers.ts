@@ -21,15 +21,18 @@ export const fastLimits = (over: Partial<Limits> = {}): Limits => ({
   maxQueue: 3,
   maxInflightPerPeer: 3,
   ratePerMin: 5,
+  rateWindowMs: 60_000,
   hopLimit: 2,
   dedupeMs: 60_000,
+  maxSeen: 4096,
+  maxRateKeys: 1024,
   maxTextBytes: 1024,
   connectMs: 300,
   defaultAskWaitMs: 1_500,
   ...over,
 });
 
-/** Raw test client: one connection, line-based, predicate waits. */
+/** Raw test client: one connection, line-based, predicate waits. `name` is sent with the auth line (omit = legacy anonymous client). */
 export interface RawClient {
   send(obj: unknown): void;
   next<T = Record<string, any>>(pred: (m: T) => boolean, ms?: number): Promise<T>;
@@ -38,14 +41,14 @@ export interface RawClient {
   sock: Socket;
 }
 
-export function rawClient(sockPath: string, token: string): Promise<RawClient> {
+export function rawClient(sockPath: string, token: string, name?: string): Promise<RawClient> {
   return new Promise((resolve, reject) => {
     const sock = createConnection(sockPath);
     const lines: Record<string, any>[] = [];
     const waiters: Array<{ pred: (m: any) => boolean; resolve: (m: any) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }> = [];
     let buf = "";
     sock.on("connect", () => {
-      sock.write(JSON.stringify({ type: "auth", token }) + "\n");
+      sock.write(JSON.stringify(name ? { type: "auth", token, name } : { type: "auth", token }) + "\n");
       const c: RawClient = {
         sock, lines,
         send: (obj) => sock.write(JSON.stringify(obj) + "\n"),

@@ -38,7 +38,7 @@ While waiting, progress is reported every 5 s; Esc cancels and sends `cancel` to
 
 ## 🔒 Security and privacy
 
-Directories 0700, files 0600, sockets same-user only, per-node random token on every connection. Peer text is untrusted: a system prompt forbids impersonating the user and restricts tools; no permission is granted on behalf of the user; hop limit, rate limit, in-flight caps. Framing/size/timeout limits and idempotency are tested against half packets, 2 MB lines, garbage, missing tokens and duplicate ids. See [SECURITY.md](./SECURITY.md).
+Directories 0700, files 0600, sockets same-user only, per-node random token on every connection. The optional `name` field on the `auth` line pins the connection to one identity — every later `from` must match it, and rate-limit / in-flight buckets are keyed by connection identity, so rotating `from` buys nothing. Peer text is untrusted: a system prompt forbids impersonating the user and restricts tools; no permission is granted on behalf of the user; hop limit, rate limit, in-flight caps. Framing/size/timeout limits and idempotency are tested against half packets, 2 MB lines, garbage, missing tokens and duplicate ids. See [SECURITY.md](./SECURITY.md).
 
 ## 🚧 Limitations
 

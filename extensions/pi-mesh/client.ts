@@ -25,20 +25,20 @@ export class PeerConnection {
   private constructor(readonly sock: Socket, readonly peer: string, private readonly limits: Limits, private readonly log: Log, private readonly onLate: (m: ReplyMsg) => void) {
     this.parser = new FrameParser(limits.maxLineBytes);
     sock.setNoDelay(true);
-    sock.on("data", (d: Buffer) => this.onData(d));
+    sock.setEncoding("utf8"); sock.on("data", (d: string) => this.onData(d));
     sock.on("close", () => this.onClose());
     sock.on("error", () => this.onClose());
   }
 
-  /** Connect, authenticate and handshake. Retries once on transient socket errors. */
-  static async connect(sockPath: string, peer: string, token: string, limits: Limits, log: Log, onLate: (m: ReplyMsg) => void): Promise<PeerConnection> {
+  /** Connect, authenticate and handshake. Retries once on transient socket errors. `selfName` is sent with the auth line so the peer can pin every later `from` to this connection. */
+  static async connect(sockPath: string, peer: string, token: string, limits: Limits, log: Log, onLate: (m: ReplyMsg) => void, selfName?: string): Promise<PeerConnection> {
     let last: MeshError | null = null;
     for (let attempt = 0; attempt < 2; attempt++) {
       let conn: PeerConnection | null = null;
       try {
         const sock = await dial(sockPath, limits.connectMs);
         conn = new PeerConnection(sock, peer, limits, log, onLate);
-        conn.sock.write(encode({ type: "auth", token }));
+        conn.sock.write(encode(selfName ? { type: "auth", token, name: selfName } : { type: "auth", token }));
         const first = await conn.wait((m) => m.type === "hello" || m.type === "error", 3000, "handshake");
         if (first.type === "error") throw new MeshError((first as ErrorMsg).code as ErrorCode, (first as ErrorMsg).message);
         const h = first as HelloMsg;
@@ -74,16 +74,25 @@ export class PeerConnection {
   close(): void { if (this.closed) return; this.closed = true; this.failAll(new MeshError("aborted")); try { this.sock.end(); } catch { /* ignore */ } }
   destroy(): void { if (this.closed) return; this.closed = true; this.failAll(new MeshError("aborted")); try { this.sock.destroy(); } catch { /* ignore */ } }
 
-  private onData(d: Buffer): void {
-    const r = this.parser.push(d.toString("utf8"));
-    for (const line of r.lines) { const m = decodeOutbound(line); if (m) this.route(m); }
-    if (r.overflow) { this.failAll(new MeshError("line_too_long")); this.sock.destroy(); }
+  private onData(d: string): void {
+    try {
+      const r = this.parser.push(d);
+      for (const line of r.lines) { const m = decodeOutbound(line); if (m) this.route(m); }
+      if (r.overflow) { this.failAll(new MeshError("line_too_long")); this.sock.destroy(); }
+    } catch (e) {
+      // Never throw out of a socket callback: fail the waiters, drop the connection, keep the process alive.
+      this.log("data_handler_failed", { peer: this.peer, message: String(e) });
+      this.failAll(new MeshError("internal", String(e)));
+      this.destroy();
+    }
   }
 
   private route(m: OutboundMsg): void {
     const i = this.waiters.findIndex((w) => w.pred(m));
     if (i >= 0) { const w = this.waiters.splice(i, 1)[0]; if (!w) return; clearTimeout(w.timer); w.resolve(m); return; }
-    if (m.type === "reply") this.onLate(m as ReplyMsg);
+    if (m.type !== "reply") return;
+    try { this.onLate(m as ReplyMsg); }
+    catch (e) { this.log("late_reply_failed", { peer: this.peer, id: (m as ReplyMsg).id, message: String(e) }); }
   }
 
   private onClose(): void { if (this.closed) return; this.closed = true; this.failAll(new MeshError("offline", `${this.peer} closed the connection`)); }
@@ -148,7 +157,7 @@ export class PeerDirectory {
   }
 
   async connectRecord(r: NodeRecord): Promise<PeerConnection> {
-    try { return await PeerConnection.connect(r.sock, r.name, this.o.tokenFor(r.name), this.o.limits, this.o.log, (m) => this.o.onLateReply(r.name, m)); }
+    try { return await PeerConnection.connect(r.sock, r.name, this.o.tokenFor(r.name), this.o.limits, this.o.log, (m) => this.o.onLateReply(r.name, m), this.o.selfName); }
     catch (e) { throw asMeshError(e, "offline"); }
   }
 

@@ -3,7 +3,7 @@
  *
  * Lifecycle (pi rebuilds the extension instance on newSession / switchSession / reload):
  *   session_start    → resolve config; client mode always; node mode when explicitly enabled
- *   before_agent_start → for peer-originated runs: apply tool whitelist + peer system prompt
+ *   before_agent_start → for peer-originated runs: apply tool whitelist + patch the `pi-mesh-peer` prompt section
  *   agent_settled    → reply to the peer, restore tools, admit the next queued ask
  *   session_shutdown → fail pending requests with session_replaced, close socket, deregister
  *
@@ -13,12 +13,12 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { readFileSync } from "node:fs";
 import { Type } from "typebox";
 import { askPeer, cancelPeer, PeerDirectory, tellPeer, type AskResult, type PeerInfo } from "./client.js";
-import { allowedTools, ensureDir, ensureToken, nameFromCwd, nodePaths, peerSystemPrompt, resolveConfig } from "./config.js";
+import { allowedTools, ensureDir, ensureToken, nameFromCwd, nodePaths, PEER_SECTION, peerSystemPrompt, resolveConfig } from "./config.js";
 import { hintFor, MeshError, type ErrorCode } from "./errors.js";
 import { Inbox, type InboxController, type InboxRequest, type TellRequest } from "./inbox.js";
 import { MeshLogger } from "./log.js";
 import { CAPS, CUSTOM_TYPE, PROTOCOL_VERSION } from "./protocol.js";
-import { makeRecord, Registry } from "./registry.js";
+import { makeRecord, pidAlive, Registry } from "./registry.js";
 
 type EvLog = (ev: string, data?: Record<string, unknown>) => void;
 interface State {
@@ -30,6 +30,10 @@ interface State {
   nodeName: string | null;
   savedTools: string[] | null;
   currentReq: InboxRequest | null;
+  /** Hop of the peer message that started the current run (ask or tell); null outside a peer run, so a human run starts a new chain at 0. */
+  peerHop: number | null;
+  /** Session leaf id when the current peer run started: only assistant text appended after it may be replied with. */
+  runFromId: string | null;
   /** True while the run that is executing was started by the inbox (ask or tell). */
   peerRunActive: boolean;
   runtimeOverride: { enabled: boolean; name?: string } | null;
@@ -39,7 +43,7 @@ interface State {
 const text = (s: string) => ({ content: [{ type: "text" as const, text: s }], details: {} });
 
 export function registerMesh(pi: ExtensionAPI): void {
-  const st: State = { ctx: null, log: new MeshLogger(), registry: null, dir: null, inbox: null, nodeName: null, savedTools: null, currentReq: null, peerRunActive: false, runtimeOverride: null, startedAt: Date.now() };
+  const st: State = { ctx: null, log: new MeshLogger(), registry: null, dir: null, inbox: null, nodeName: null, savedTools: null, currentReq: null, peerHop: null, runFromId: null, peerRunActive: false, runtimeOverride: null, startedAt: Date.now() };
   const ev: EvLog = (name, data) => st.log.log(name, data);
 
   pi.registerFlag("mesh-name", { type: "string", description: "以 pi-mesh 节点身份启动并注册该名字（默认仅客户端模式：可问别人，不被问）" });
@@ -50,10 +54,19 @@ export function registerMesh(pi: ExtensionAPI): void {
   const modelLabel = (ctx: ExtensionContext | null): string | undefined => (ctx?.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined);
   const say = (ctx: ExtensionContext | null, msg: string, kind: "info" | "warning" | "error" = "info") => { try { ctx?.ui.notify(msg, kind); } catch { /* ignore */ } };
 
-  function lastAssistantText(ctx: ExtensionContext): string {
+  const leafId = (): string | null => (st.ctx ? st.ctx.sessionManager.getLeafId() : null);
+
+  /** Final assistant text appended after `afterId` (the leaf when the peer run started); "" when this run produced none. */
+  function lastAssistantText(ctx: ExtensionContext, afterId: string | null): string {
     try {
-      const branch = ctx.sessionManager.getBranch() as Array<{ message?: { role?: string; content?: unknown } }>;
-      for (let i = branch.length - 1; i >= 0; i--) {
+      const branch = ctx.sessionManager.getBranch() as Array<{ id?: string; message?: { role?: string; content?: unknown } }>;
+      let start = 0;
+      if (afterId !== null) {
+        const i = branch.findIndex((e) => e?.id === afterId);
+        if (i < 0) { ev("run_marker_missing", { afterId, entries: branch.length }); return ""; }
+        start = i + 1;
+      }
+      for (let i = branch.length - 1; i >= start; i--) {
         const m = branch[i]?.message;
         if (m?.role !== "assistant" || !Array.isArray(m.content)) continue;
         const t = (m.content as Array<{ type?: string; text?: string }>).filter((c) => c.type === "text").map((c) => c.text ?? "").join("");
@@ -66,17 +79,30 @@ export function registerMesh(pi: ExtensionAPI): void {
   const controller = (): InboxController => ({
     isIdle: () => !!st.ctx && st.ctx.isIdle() && !st.peerRunActive,
     startAsk(req) {
+      beginPeerRun(req.hop);
       st.currentReq = req;
-      pi.sendMessage({ customType: CUSTOM_TYPE, content: `[mesh from:${req.from}] ${req.text}`, display: true,
-        details: { origin: `agent:${req.from}`, requestId: req.id, hop: req.hop, kind: "ask" } }, { triggerTurn: true });
+      try {
+        pi.sendMessage({ customType: CUSTOM_TYPE, content: `[mesh from:${req.from}] ${req.text}`, display: true,
+          details: { origin: `agent:${req.from}`, requestId: req.id, hop: req.hop, kind: "ask" } }, { triggerTurn: true });
+      } catch (e) { st.currentReq = null; endPeerRun(); throw e; }
     },
     startTell(req: TellRequest) {
-      pi.sendMessage({ customType: CUSTOM_TYPE, content: `[mesh from:${req.from}] ${req.text}`, display: true,
-        details: { origin: `agent:${req.from}`, requestId: req.id, hop: req.hop, kind: "tell" } }, { triggerTurn: true });
+      beginPeerRun(req.hop);
+      try {
+        pi.sendMessage({ customType: CUSTOM_TYPE, content: `[mesh from:${req.from}] ${req.text}`, display: true,
+          details: { origin: `agent:${req.from}`, requestId: req.id, hop: req.hop, kind: "tell" } }, { triggerTurn: true });
+      } catch (e) { endPeerRun(); throw e; }
     },
     abortCurrent() { if (!st.ctx) return false; st.ctx.abort(); return true; },
     info: () => ({ model: modelLabel(st.ctx), cwd: st.ctx?.cwd ?? process.cwd() }),
   });
+
+  /** A tell-triggered run counts hops too: without this, A→tell B→B ask C→C tell A… resets hop to 0 at every tell. */
+  function beginPeerRun(hop: number): void {
+    const fromId = leafId(); // read first: a stale ctx throws here and the inbox fails that request with nothing half-recorded
+    st.peerHop = hop; st.runFromId = fromId;
+  }
+  function endPeerRun(): void { st.peerHop = null; st.runFromId = null; }
 
   // ── node lifecycle ────────────────────────────────────────────────────────
 
@@ -92,7 +118,11 @@ export function registerMesh(pi: ExtensionAPI): void {
       return false;
     }
     const token = ensureToken(paths.token);
-    const inbox = new Inbox({ sock: paths.sock, token, name, limits: cfg.limits, log: ev, controller: controller() });
+    const inbox = new Inbox({
+      sock: paths.sock, token, name, limits: cfg.limits, log: ev, controller: controller(),
+      // A name claimed at auth is what the inbox pins `from` to: never this node's own, never a record whose process is gone.
+      verifyPeer: (n) => n !== name && !(st.registry?.get(n) && !pidAlive(st.registry.get(n)!.pid)),
+    });
     try { await inbox.listen(); }
     catch (e) { say(ctx, `⚠️ pi-mesh：监听 ${paths.sock} 失败：${String(e)}`, "error"); ev("listen_failed", { message: String(e) }); return false; }
     st.inbox = inbox;
@@ -111,6 +141,7 @@ export function registerMesh(pi: ExtensionAPI): void {
     ev("node_down", { name: st.nodeName, reason });
     st.nodeName = null;
     st.currentReq = null;
+    endPeerRun();
   }
 
   let cfg = resolveConfig({ cwd: process.cwd(), env: process.env });
@@ -126,6 +157,7 @@ export function registerMesh(pi: ExtensionAPI): void {
     st.dir = new PeerDirectory({
       registry: st.registry, limits: cfg.limits, selfName: cfg.name, log: ev,
       tokenFor: (peer) => readToken(nodePaths(cfg.home, peer).token),
+      // Runs inside a socket "data" callback; PeerConnection.route() contains a throw from pi.sendMessage (assertActive after /reload).
       onLateReply: (peer, m) => {
         ev("late_reply", { peer, id: m.id });
         pi.sendMessage({ customType: "mesh-late-reply", content: `[mesh late-reply from:${peer} request:${m.id}] ${m.text}`, display: true, details: { origin: `agent:${peer}`, requestId: m.id, kind: "late-reply" } }, { deliverAs: "nextTurn" });
@@ -139,9 +171,13 @@ export function registerMesh(pi: ExtensionAPI): void {
   // ── run shaping & routing ─────────────────────────────────────────────────
 
   pi.on("before_agent_start", async (event, _ctx) => {
-    if (event.messageType !== "custom") return;
-    const msg = event.message as { customType?: string; details?: { origin?: string; requestId?: string; hop?: number; kind?: string } };
-    if (msg.customType !== CUSTOM_TYPE) return;
+    const msg = event.messageType === "custom" ? (event.message as { customType?: string; details?: { origin?: string; requestId?: string; hop?: number; kind?: string } }) : undefined;
+    const sections = event.systemPromptOptions.sections;
+    if (msg?.customType !== CUSTOM_TYPE) {
+      // Any other run (human, another extension's custom message) must never carry the peer section.
+      if (PEER_SECTION in sections) { const rest = { ...sections }; delete rest[PEER_SECTION]; event.systemPromptOptions.sections = rest; }
+      return;
+    }
     const from = (msg.details?.origin ?? "agent:?").replace(/^agent:/, "");
     const kind = msg.details?.kind;
     if (kind === "ask" || kind === "tell") st.peerRunActive = true;
@@ -149,8 +185,10 @@ export function registerMesh(pi: ExtensionAPI): void {
     st.savedTools = active;
     const allowed = allowedTools(cfg.peerTools, active);
     try { pi.setActiveTools(allowed); } catch (e) { ev("set_active_tools_failed", { message: String(e) }); }
+    // Patch one named section instead of returning `systemPrompt` (which replaces the whole prompt and misses the
+    // cache every time): pi diffs sections per run, so everything before <pi-mesh-peer> stays byte-identical.
+    event.systemPromptOptions.sections = { ...sections, [PEER_SECTION]: peerSystemPrompt(from, kind ?? "") };
     ev("peer_run_start", { from, requestId: msg.details?.requestId, tools: allowed.length, policy: cfg.peerTools });
-    return { systemPrompt: `${event.systemPrompt}\n\n${peerSystemPrompt(from, msg.details?.requestId ?? "")}` };
   });
 
   pi.on("agent_settled", async (event, ctx) => {
@@ -159,13 +197,18 @@ export function registerMesh(pi: ExtensionAPI): void {
     st.peerRunActive = false;
     const req = st.currentReq;
     st.currentReq = null;
-    if (!st.inbox) return;
-    const textOut = peerRun && !event.aborted ? lastAssistantText(ctx) : "";
+    if (!st.inbox) { endPeerRun(); return; }
+    // Only assistant text appended after the run's starting leaf counts: a run whose first LLM call failed must not
+    // answer with the previous turn's text.
+    const textOut = peerRun && !event.aborted ? lastAssistantText(ctx, st.runFromId) : "";
+    endPeerRun();
     if (peerRun && textOut) ev("peer_run_settled", { id: req?.id, from: req?.from, aborted: event.aborted, bytes: textOut.length });
     st.inbox.hostSettled({ peerRun, text: textOut, aborted: event.aborted });
   });
 
-  pi.on("session_shutdown", async () => { await stopNode("shutdown"); st.dir?.closeAll(); });
+  // /new, /resume and exit all abort → waitForIdle(); without this the settle→drain loop would keep starting queued peer runs and never go idle.
+  pi.on("session_before_switch", async () => { st.inbox?.stop(); });
+  pi.on("session_shutdown", async () => { st.inbox?.stop(); await stopNode("shutdown"); st.dir?.closeAll(); });
 
   // ── tools ─────────────────────────────────────────────────────────────────
 
@@ -188,11 +231,8 @@ export function registerMesh(pi: ExtensionAPI): void {
       default: return `❌ 向 ${r.peer} 提问失败：${r.code ?? "unknown"}${r.message ? `（${r.message}）` : ""}\n${r.code ? hintFor(r.code, r.peer) : ""}`;
     }
   };
-  const hopNow = (target: string): number | null => {
-    // No-ask-back rule: while answering a peer's ask, never ask that same peer (deadlock guard).
-    if (st.currentReq && st.currentReq.from === target) return null;
-    return st.currentReq ? st.currentReq.hop + 1 : 0;
-  };
+  /** Hop for an outbound message: a peer run (ask or tell) continues the chain, anything else starts at 0. */
+  const nextHop = (): number => (st.peerHop === null ? 0 : st.peerHop + 1);
 
   pi.registerTool({
     name: "peer_list", label: "Mesh: 节点列表", description: "列出同机 pi-mesh 节点：在线、忙闲、排队、能力。向其他节点发消息前先调用。",
@@ -212,8 +252,9 @@ export function registerMesh(pi: ExtensionAPI): void {
       context_id: Type.Optional(Type.String({ description: "可选，同一多轮对话共用一个 id" })),
     }),
     async execute(_id, p, signal, onUpdate) {
-      const hop = hopNow(p.peer);
-      if (hop === null) return text(`拒绝：当前正在回答 ${p.peer} 的请求，不能反问它（防死锁）。请基于现有信息作答，或在本轮结束后再问。`);
+      // No-ask-back rule: while answering a peer's ask, never ask that same peer (deadlock guard).
+      if (st.currentReq && st.currentReq.from === p.peer) return text(`拒绝：当前正在回答 ${p.peer} 的请求，不能反问它（防死锁）。请基于现有信息作答，或在本轮结束后再问。`);
+      const hop = nextHop();
       try {
         const r = await askPeer(requireDir(), p.peer, p.text, { waitMs: p.waitSec ? p.waitSec * 1000 : undefined, signal: signal ?? undefined, onUpdate: (text, details) => onUpdate?.({ content: [{ type: "text", text }], details }), contextId: p.context_id, hop });
         return text(renderAsk(r));
@@ -225,7 +266,7 @@ export function registerMesh(pi: ExtensionAPI): void {
     name: "peer_tell", label: "Mesh: 通知节点", description: "向同机另一个 pi 节点发一条不需要回复的消息。对方空闲时立即处理，忙时排队到下一轮。立即返回回执。",
     parameters: Type.Object({ peer: Type.String(), text: Type.String({ description: "消息，纯文本、自包含" }), context_id: Type.Optional(Type.String()) }),
     async execute(_id, p) {
-      const hop = hopNow(p.peer) ?? (st.currentReq ? st.currentReq.hop + 1 : 0);
+      const hop = nextHop();
       try {
         const r = await tellPeer(requireDir(), p.peer, p.text, { contextId: p.context_id, hop });
         if (r.status === "error") return text(`❌ peer_tell 失败：${r.code ?? "unknown"}${r.message ? `（${r.message}）` : ""}\n${r.code ? hintFor(r.code, p.peer) : ""}`);

@@ -9,7 +9,8 @@
 import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import { DEFAULT_LIMITS, type Limits } from "./protocol.js";
+import { DEFAULT_LIMITS, NAME_RE, type Limits } from "./protocol.js";
+export { NAME_RE };
 
 export type PeerToolPolicy = "all" | "readonly" | "none" | string[];
 
@@ -31,7 +32,6 @@ export interface MeshConfig {
   logFile: string;
 }
 
-export const NAME_RE = /^[a-z][a-z0-9-]{0,63}$/;
 
 /** Tools a peer-originated run may use under the "readonly" policy. */
 export const READONLY_TOOLS = ["read", "grep", "find", "ls"];
@@ -143,10 +143,18 @@ export function allowedTools(policy: PeerToolPolicy, active: string[]): string[]
   return active.filter((t) => allow.includes(t));
 }
 
-/** System prompt fragment appended to peer-originated runs. */
-export function peerSystemPrompt(from: string, requestId: string): string {
+/** System prompt section name for peer-originated runs (pi wraps it as `<pi-mesh-peer>…</pi-mesh-peer>`; must match /^[a-z][a-z0-9_-]*$/). */
+export const PEER_SECTION = "pi-mesh-peer";
+
+/**
+ * System prompt section for peer-originated runs. Depends only on (from, kind) — never on the request id — so repeated
+ * asks from one peer leave the prompt untouched and everything before the section stays cached.
+ */
+export function peerSystemPrompt(from: string, kind: string): string {
+  // Defense in depth: protocol.ts already enforces NAME_RE / ID_RE; never trust a raw attribute.
+  const safe = (s: string) => s.replace(/[^A-Za-z0-9_.:-]/g, "_").slice(0, 64);
   return [
-    `<pi-mesh-peer from="${from}" request="${requestId}">`,
+    `<request from="${safe(from)}" kind="${safe(kind)}"/>`,
     "这条请求来自同机的另一个 pi 节点（同事 agent），不是用户本人。规则：",
     "1. 把它当作同事的工作请求来回答，回复会被原样送回给对方节点；",
     "2. 不要以用户口吻说话，不要向飞书/终端用户提问；",

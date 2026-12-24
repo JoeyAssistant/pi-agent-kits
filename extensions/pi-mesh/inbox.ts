@@ -7,7 +7,8 @@
  *   always maps to the request the inbox expects (no reply misattribution).
  * - Every accepted message gets a receipt; every failure gets an error with a stable code.
  * - A cancel aborts the running ask or removes a queued one; either way the requester gets a terminal reply/receipt.
- * - Malformed input never kills the process: auth, framing, size and rate limits are enforced per connection.
+ * - Malformed input never kills the process: auth, framing, size and rate limits are enforced per connection,
+ *   and nothing may throw out of the socket data callback (a throwing controller is contained and logged).
  *
  * The host (pi glue) provides an `InboxController` and reports run completion via `hostSettled`.
  * This class has no dependency on pi, so it is fully testable with a fake controller.
@@ -20,8 +21,10 @@ import { FrameParser, CAPS, PROTOCOL_VERSION, encode, parseInbound, type Limits,
 
 export interface InboxRequest {
   id: string; message_id: string; from: string; text: string; hop: number; context_id?: string; timeoutMs?: number; receivedAt: number;
+  /** Rate / in-flight bucket of this request: the connection's proven identity, never the self-reported `from`. */
+  ident: string;
 }
-export interface TellRequest { id: string; message_id: string; from: string; text: string; hop: number; context_id?: string }
+export interface TellRequest { id: string; message_id: string; from: string; text: string; hop: number; context_id?: string; ident: string }
 
 export interface InboxController {
   isIdle(): boolean;
@@ -43,12 +46,16 @@ export interface InboxOptions {
   limits: Limits;
   controller: InboxController;
   log: (ev: string, data?: Record<string, unknown>) => void;
+  /** Optional check of a name claimed at auth (e.g. it must not be this node's own name or a dead record's). */
+  verifyPeer?: (name: string) => boolean;
 }
 
 interface Conn {
   sock: Socket;
+  id: number;
   parser: FrameParser;
   authed: boolean;
+  /** Name proven at auth time; undefined for a legacy client that sent none. Never set from a message's `from`. */
   peer?: string;
   /** Ask ids this connection is waiting on (running or queued). Keeps the socket alive past idle. */
   readonly pending: Set<string>;
@@ -69,7 +76,10 @@ export class Inbox {
   private readonly inflight = new Map<string, number>();
   private readonly seen = new Map<string, number>();
   private readonly rate = new Map<string, number[]>();
+  private nextConnId = 1;
   private closed = false;
+  /** Set when the host is switching/shutting down: stop admitting, fail the backlog so requesters never hang. */
+  private stopping = false;
 
   constructor(private readonly o: InboxOptions) {}
 
@@ -77,8 +87,8 @@ export class Inbox {
   get hasCurrent(): boolean { return this.current !== null; }
   get queueLength(): number { return this.queue.length; }
   get listening(): boolean { return this.server?.listening === true; }
-  stats(): { busy: boolean; queue: number; conns: number; inflight: Record<string, number> } {
-    return { busy: this.busy, queue: this.queue.length, conns: this.conns.size, inflight: Object.fromEntries(this.inflight) };
+  stats(): { busy: boolean; queue: number; conns: number; inflight: Record<string, number>; seen: number; rateKeys: number } {
+    return { busy: this.busy, queue: this.queue.length, conns: this.conns.size, inflight: Object.fromEntries(this.inflight), seen: this.seen.size, rateKeys: this.rate.size };
   }
 
   async listen(): Promise<void> {
@@ -124,10 +134,11 @@ export class Inbox {
    */
   hostSettled(outcome: SettleOutcome): void {
     if (!this.current) { this.drain(); return; }
+    if (this.stopping) { this.abandonCurrent(outcome); return; }
     if (!outcome.peerRun) { this.o.log("settled_ignored", { reason: "non-peer run settled while ask pending", id: this.current.id }); return; }
     const cur = this.current;
     this.current = null;
-    this.decr(cur.from);
+    this.decr(cur.ident);
     this.forgetPending(cur.sock, cur.id);
     const status: ReplyStatus = outcome.aborted ? "canceled" : (outcome.text.trim() ? "completed" : "failed");
     this.o.log("settled_reply", { id: cur.id, from: cur.from, status, ms: Date.now() - cur.startedAt, bytes: outcome.text.length });
@@ -148,15 +159,64 @@ export class Inbox {
 
   private idle(): boolean { return !this.current && this.o.controller.isIdle(); }
 
-  private inc(peer: string): void { this.inflight.set(peer, (this.inflight.get(peer) ?? 0) + 1); }
-  private decr(peer: string): void { const n = (this.inflight.get(peer) ?? 1) - 1; if (n <= 0) this.inflight.delete(peer); else this.inflight.set(peer, n); }
+  private inc(ident: string): void { this.inflight.set(ident, (this.inflight.get(ident) ?? 0) + 1); }
+  private decr(ident: string): void { const n = (this.inflight.get(ident) ?? 1) - 1; if (n <= 0) this.inflight.delete(ident); else this.inflight.set(ident, n); }
   private forgetPending(sock: Socket, id: string): void { this.conns.get(sock)?.pending.delete(id); }
+
+  /** Rate / in-flight identity of a connection: the name proven at auth, else the connection itself. */
+  private ident(conn: Conn): string { return conn.peer ?? `anon#${conn.id}`; }
+
+  /** Drop expired dedupe / rate entries. Runs on every admission: O(n), and n is bounded by the caps below. */
+  private sweep(now: number): void {
+    const { dedupeMs, rateWindowMs } = this.o.limits;
+    for (const [k, t] of this.seen) if (now - t >= dedupeMs) this.seen.delete(k);
+    for (const [k, w] of this.rate) if (!w.some((t) => now - t < rateWindowMs)) this.rate.delete(k);
+  }
+
+  /** Hard caps: evict the oldest entries (a Map iterates in insertion order) so a long-lived node never grows these maps without bound. */
+  private cap(): void {
+    this.trim(this.seen, this.o.limits.maxSeen);
+    this.trim(this.rate, this.o.limits.maxRateKeys);
+  }
+
+  private trim<T>(m: Map<string, T>, max: number): void {
+    while (m.size > max) { const k = m.keys().next().value; if (k === undefined) break; m.delete(k); }
+  }
+
+  /** Host is about to switch session or exit: settle the in-flight ask, fail the rest, never start another run. */
+  stop(): void {
+    if (this.stopping || this.closed) return;
+    this.stopping = true;
+    if (!this.current) this.failQueued();
+  }
+
+  private abandonCurrent(outcome: SettleOutcome): void {
+    const cur = this.current;
+    this.current = null;
+    if (cur) {
+      this.decr(cur.ident); this.forgetPending(cur.sock, cur.id);
+      const status: ReplyStatus = outcome.aborted ? "canceled" : (outcome.peerRun && outcome.text.trim() ? "completed" : "failed");
+      this.send(cur.sock, { type: "reply", id: cur.id, text: outcome.text, status, ms: Date.now() - cur.startedAt });
+    }
+    this.failQueued();
+  }
+
+  private failQueued(): void {
+    let n = 0;
+    while (this.queue.length) {
+      const e = this.queue.shift()!;
+      if (e.kind === "ask") this.decr(e.req.ident);
+      if (!e.req.sock.destroyed) { this.fail(e.req.sock, "aborted", e.req.id); n++; }
+    }
+    if (n) this.o.log("queue_failed", { reason: "stopping", n });
+  }
 
   /** Admit queued entries while idle, FIFO. Requesters that vanished are skipped. */
   private drain(): void {
+    if (this.stopping) return;
     while (this.queue.length && !this.current && this.o.controller.isIdle()) {
       const entry = this.queue.shift()!;
-      if (entry.req.sock.destroyed) { if (entry.kind === "ask") this.decr(entry.req.from); continue; }
+      if (entry.req.sock.destroyed) { if (entry.kind === "ask") this.decr(entry.req.ident); continue; }
       if (entry.kind === "ask") {
         this.send(entry.req.sock, { type: "receipt", id: entry.req.id, disposition: "started" });
         this.startCurrent(entry.req);
@@ -182,7 +242,7 @@ export class Inbox {
       this.o.log("start_failed", { id: req.id, message: String(e) });
       this.send(req.sock, { type: "reply", id: req.id, text: "", status: "failed", ms: 0 });
       this.current = null;
-      this.decr(req.from);
+      this.decr(req.ident);
     }
   }
 
@@ -194,16 +254,16 @@ export class Inbox {
       sock.destroy();
       return;
     }
-    const conn: Conn = { sock, parser: new FrameParser(this.o.limits.maxLineBytes), authed: false, pending: new Set() };
+    const conn: Conn = { sock, id: this.nextConnId++, parser: new FrameParser(this.o.limits.maxLineBytes), authed: false, pending: new Set() };
     this.conns.set(sock, conn);
     conn.firstLineTimer = setTimeout(() => { this.fail(sock, "first_line_timeout"); sock.destroy(); }, this.o.limits.firstLineMs);
     this.touchIdle(conn);
     sock.setNoDelay(true);
-    sock.on("data", (d: Buffer) => this.onData(conn, d));
+    sock.setEncoding("utf8"); sock.on("data", (d: string) => this.onData(conn, d));
     const cleanup = () => {
       clearTimeout(conn.firstLineTimer); clearTimeout(conn.idleTimer);
       this.conns.delete(sock);
-      this.queue = this.queue.filter((e) => { if (e.req.sock === sock) { if (e.kind === "ask") this.decr(e.req.from); return false; } return true; });
+      this.queue = this.queue.filter((e) => { if (e.req.sock === sock) { if (e.kind === "ask") this.decr(e.req.ident); return false; } return true; });
     };
     sock.on("close", cleanup);
     sock.on("error", cleanup);
@@ -216,15 +276,27 @@ export class Inbox {
     conn.idleTimer = setTimeout(() => { if (conn.authed && conn.pending.size === 0) conn.sock.end(); }, this.o.limits.idleMs);
   }
 
-  private onData(conn: Conn, d: Buffer): void {
-    let r: ReturnType<FrameParser["push"]>;
-    try { r = conn.parser.push(d.toString("utf8")); } catch { this.fail(conn.sock, "internal"); conn.sock.destroy(); return; }
-    for (const line of r.lines) {
-      if (line.length > this.o.limits.maxLineBytes) { this.fail(conn.sock, "line_too_long", undefined, `line exceeds ${this.o.limits.maxLineBytes} bytes`); conn.sock.destroy(); return; }
-      this.handleLine(conn, line);
-      if (conn.sock.destroyed) return;
-    }
-    if (r.overflow) { this.fail(conn.sock, "line_too_long", undefined, `line exceeds ${this.o.limits.maxLineBytes} bytes`); conn.sock.destroy(); }
+  /** `sock.setEncoding("utf8")` upstream: `d` is a string; never decode per chunk (CJK split → U+FFFD). */
+  private onData(conn: Conn, d: string): void {
+    try {
+      const r = conn.parser.push(d);
+      for (const line of r.lines) {
+        if (line.length > this.o.limits.maxLineBytes) { this.fail(conn.sock, "line_too_long", undefined, `line exceeds ${this.o.limits.maxLineBytes} bytes`); conn.sock.destroy(); return; }
+        this.handleLine(conn, line);
+        if (conn.sock.destroyed) return;
+      }
+      if (r.overflow) { this.fail(conn.sock, "line_too_long", undefined, `line exceeds ${this.o.limits.maxLineBytes} bytes`); conn.sock.destroy(); }
+    } catch (e) { this.blowUp(conn, e); }
+  }
+
+  /**
+   * Nothing may throw out of a socket callback (a stale host ctx, a failing controller…): one throw would take the
+   * whole pi process down. Fail the requester with `internal`, drop the connection, keep serving.
+   */
+  private blowUp(conn: Conn, e: unknown, id?: string): void {
+    try { this.o.log("data_handler_failed", { id, message: String(e) }); } catch { /* ignore */ }
+    try { this.fail(conn.sock, "internal", id, "internal error"); } catch { /* ignore */ }
+    try { conn.sock.destroy(); } catch { /* ignore */ }
   }
 
   private handleLine(conn: Conn, line: string): void {
@@ -238,6 +310,16 @@ export class Inbox {
     if (!conn.authed) {
       if (msg.type !== "auth") { this.fail(conn.sock, "unauthorized", undefined, "first message must be auth"); conn.sock.end(); return; }
       if (msg.token !== this.o.token) { this.fail(conn.sock, "unauthorized"); conn.sock.end(); return; }
+      if (msg.name !== undefined) {
+        // The name is what later `from` fields are pinned to; refuse our own name and anything the host says is not a live peer.
+        if (msg.name === this.o.name || (this.o.verifyPeer && !this.o.verifyPeer(msg.name))) {
+          this.o.log("auth_name_rejected", { name: msg.name });
+          this.fail(conn.sock, "unauthorized", undefined, "auth name is not an acceptable peer name");
+          conn.sock.end();
+          return;
+        }
+        conn.peer = msg.name;
+      }
       conn.authed = true;
       clearTimeout(conn.firstLineTimer);
       this.send(conn.sock, { type: "hello", name: this.o.name, protocolVersion: PROTOCOL_VERSION, caps: [...CAPS] });
@@ -245,40 +327,56 @@ export class Inbox {
       return;
     }
     this.touchIdle(conn);
-    switch (msg.type) {
-      case "auth": return this.fail(conn.sock, "protocol_error", undefined, "already authenticated");
-      case "ask": return this.onAsk(conn, msg);
-      case "tell": return this.onTell(conn, msg);
-      case "cancel": return this.onCancel(conn, msg.id);
-      case "status": return this.onStatus(conn);
-    }
+    const id = "id" in msg ? msg.id : undefined;
+    try {
+      switch (msg.type) {
+        case "auth": return this.fail(conn.sock, "protocol_error", undefined, "already authenticated");
+        case "ask": return this.onAsk(conn, msg);
+        case "tell": return this.onTell(conn, msg);
+        case "cancel": return this.onCancel(conn, msg.id);
+        case "status": return this.onStatus(conn);
+      }
+    } catch (e) { this.blowUp(conn, e, id); }
   }
 
   // ── request admission ─────────────────────────────────────────────────────
 
   /** Common admission checks; records side effects only when admitted. */
-  private admit(msg: AskMsg | TellMsg): { code: "duplicate" | "rate_limited" | "hop_limit_exceeded" | "too_many_inflight" | "queue_full"; message?: string } | null {
+  private admit(conn: Conn, msg: AskMsg | TellMsg): { code: "duplicate" | "rate_limited" | "hop_limit_exceeded" | "too_many_inflight" | "queue_full"; message?: string } | null {
     const now = Date.now();
+    this.sweep(now);
+    const ident = this.ident(conn);
     const seenAt = this.seen.get(msg.message_id);
     if (seenAt !== undefined && now - seenAt < this.o.limits.dedupeMs) return { code: "duplicate" };
     if ((msg.hop ?? 0) >= this.o.limits.hopLimit) return { code: "hop_limit_exceeded", message: `hop ${msg.hop} >= ${this.o.limits.hopLimit}` };
-    if (msg.type === "ask" && (this.inflight.get(msg.from) ?? 0) >= this.o.limits.maxInflightPerPeer) return { code: "too_many_inflight", message: `${this.inflight.get(msg.from)} in flight` };
-    const window = this.rate.get(msg.from) ?? [];
-    const recent = window.filter((t) => now - t < 60_000);
-    if (recent.length >= this.o.limits.ratePerMin) { this.rate.set(msg.from, recent); return { code: "rate_limited", message: `${recent.length}/min` }; }
+    if (msg.type === "ask" && (this.inflight.get(ident) ?? 0) >= this.o.limits.maxInflightPerPeer) return { code: "too_many_inflight", message: `${this.inflight.get(ident)} in flight` };
+    const window = this.rate.get(ident) ?? [];
+    const recent = window.filter((t) => now - t < this.o.limits.rateWindowMs);
+    if (recent.length >= this.o.limits.ratePerMin) { this.rate.set(ident, recent); return { code: "rate_limited", message: `${recent.length}/${Math.round(this.o.limits.rateWindowMs / 60_000)}min` }; }
     if (!this.idle() && this.queue.length >= this.o.limits.maxQueue) return { code: "queue_full", message: `${this.queue.length} queued` };
     this.seen.set(msg.message_id, now);
     recent.push(now);
-    this.rate.set(msg.from, recent);
+    this.rate.set(ident, recent);
+    this.cap(); // after the insert, so `size <= max` holds between calls
     return null;
   }
 
+  /** A connection that proved a name at auth may not speak as anybody else. */
+  private fromMismatch(conn: Conn, msg: AskMsg | TellMsg): boolean {
+    if (!conn.peer || msg.from === conn.peer) return false;
+    this.o.log("from_mismatch", { id: msg.id, claimed: msg.from, authed: conn.peer });
+    this.fail(conn.sock, "unauthorized", msg.id, `from must be the authenticated name (${conn.peer})`);
+    conn.sock.end();
+    return true;
+  }
+
   private onAsk(conn: Conn, msg: AskMsg): void {
-    conn.peer = msg.from;
-    const denied = this.admit(msg);
+    if (this.fromMismatch(conn, msg)) return;
+    if (this.stopping) return this.fail(conn.sock, "aborted", msg.id, "node is stopping");
+    const denied = this.admit(conn, msg);
     if (denied) { this.o.log("ask_denied", { id: msg.id, from: msg.from, code: denied.code }); return this.fail(conn.sock, denied.code, msg.id, denied.message); }
-    const req: InboxRequest & { sock: Socket } = { id: msg.id, message_id: msg.message_id, from: msg.from, text: msg.text, hop: msg.hop ?? 0, context_id: msg.context_id, timeoutMs: msg.timeoutMs, receivedAt: Date.now(), sock: conn.sock };
-    this.inc(msg.from);
+    const req: InboxRequest & { sock: Socket } = { id: msg.id, message_id: msg.message_id, from: msg.from, text: msg.text, hop: msg.hop ?? 0, context_id: msg.context_id, timeoutMs: msg.timeoutMs, receivedAt: Date.now(), ident: this.ident(conn), sock: conn.sock };
+    this.inc(req.ident);
     conn.pending.add(msg.id);
     if (this.idle()) {
       this.send(conn.sock, { type: "receipt", id: msg.id, disposition: "started" });
@@ -291,10 +389,11 @@ export class Inbox {
   }
 
   private onTell(conn: Conn, msg: TellMsg): void {
-    conn.peer = msg.from;
-    const denied = this.admit(msg);
+    if (this.fromMismatch(conn, msg)) return;
+    if (this.stopping) return this.fail(conn.sock, "aborted", msg.id, "node is stopping");
+    const denied = this.admit(conn, msg);
     if (denied) { this.o.log("tell_denied", { id: msg.id, from: msg.from, code: denied.code }); return this.fail(conn.sock, denied.code, msg.id, denied.message); }
-    const req: TellRequest & { sock: Socket } = { id: msg.id, message_id: msg.message_id, from: msg.from, text: msg.text, hop: msg.hop ?? 0, context_id: msg.context_id, sock: conn.sock };
+    const req: TellRequest & { sock: Socket } = { id: msg.id, message_id: msg.message_id, from: msg.from, text: msg.text, hop: msg.hop ?? 0, context_id: msg.context_id, ident: this.ident(conn), sock: conn.sock };
     if (this.idle()) {
       try {
         this.o.controller.startTell(req);
@@ -319,7 +418,7 @@ export class Inbox {
       // Terminal for the requester right away; the run winds down and the next settled call only drains.
       const cur = this.current;
       this.current = null;
-      this.decr(cur.from);
+      this.decr(cur.ident);
       this.forgetPending(cur.sock, id);
       this.send(conn.sock, { type: "receipt", id, disposition: "canceled" });
       this.send(cur.sock, { type: "reply", id, text: "", status: "canceled", ms: Date.now() - cur.startedAt });
@@ -330,7 +429,7 @@ export class Inbox {
     if (idx >= 0) {
       const e = this.queue.splice(idx, 1)[0];
       if (e) {
-        if (e.kind === "ask") this.decr(e.req.from);
+        if (e.kind === "ask") this.decr(e.req.ident);
         this.forgetPending(e.req.sock, id);
         this.send(conn.sock, { type: "receipt", id, disposition: "canceled" });
         this.o.log("cancel_queued", { id });
