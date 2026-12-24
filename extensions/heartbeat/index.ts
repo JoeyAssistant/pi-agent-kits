@@ -139,7 +139,9 @@ export default function heartbeat(pi: ExtensionAPI): void {
   pi.on("session_start", async (_e, ctx) => { ctxRef = ctx; schedule(); });
   pi.on("agent_settled", async () => {
     if (restore) { await pi.setModel(restore as never).catch(() => false); restore = null; }
-    if (pending) { const p = pending; pending = null; fire(p.job); }
+    if (pending) { const p = pending; pending = null; fire(p.job); return; }
+    // Pick up settings edits (jobs added/removed while a run was in flight) without waiting for a reload.
+    schedule();
   });
   pi.on("session_shutdown", async () => { if (timer) clearTimeout(timer); timer = null; pending = null; });
 
