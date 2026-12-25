@@ -7,7 +7,8 @@
  * the previous one afterwards. Never fires while the agent is busy — it retries a few minutes later.
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { Type } from "typebox";
 
@@ -74,6 +75,18 @@ export function msUntilNext(at: string, days: number[], now = new Date()): numbe
   return null;
 }
 
+/** YYYY-MM-DD in local time. */
+export function localDate(d = new Date()): string {
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+}
+
+/** The occurrence of `at` today, in epoch ms; null if the time is invalid. */
+export function todayOccurrenceMs(at: string, now = new Date()): number | null {
+  const t = parseAt(at);
+  if (t === null) return null;
+  return new Date(now.getFullYear(), now.getMonth(), now.getDate(), Math.floor(t / 60), t % 60, 0, 0).getTime();
+}
+
 export function parseModel(spec: string): { provider: string; id: string } | null {
   const i = spec.indexOf("/");
   if (i <= 0 || i === spec.length - 1) return null;
@@ -104,7 +117,23 @@ export default function heartbeat(pi: ExtensionAPI): void {
     try { console.error(`[heartbeat] ${ev} ${JSON.stringify(data)}`); } catch { /* ignore */ }
   };
 
-  const fire = (job: HeartbeatJob) => {
+  /** Which jobs already fired today. Persisted so a restart (or a wake from sleep) knows. */
+  const statePath = () => join(process.env.PI_CODING_AGENT_DIR ?? join(homedir(), ".pi", "agent"), "heartbeat", "state.json");
+  const readState = (): Record<string, string> => {
+    try { return JSON.parse(readFileSync(statePath(), "utf8")); } catch { return {}; }
+  };
+  const markRan = (jobName: string) => {
+    try {
+      const dir = join(statePath().replace(/state\.json$/, ""), "");
+      mkdirSync(dir, { recursive: true });
+      const st = readState();
+      st[jobName] = localDate();
+      writeFileSync(statePath(), JSON.stringify(st), "utf8");
+    } catch { /* ignore */ }
+  };
+  const ranToday = (jobName: string) => readState()[jobName] === localDate();
+
+  const fire = (job: HeartbeatJob, reason = "scheduled") => {
     const ctx = ctxRef;
     if (!ctx) return;
     if (!ctx.isIdle()) {
@@ -117,6 +146,7 @@ export default function heartbeat(pi: ExtensionAPI): void {
       return;
     }
     pending = null;
+    markRan(job.name);
     const run = async () => {
       if (job.model && ctx.model) {
         const target = parseModel(job.model);
@@ -125,7 +155,7 @@ export default function heartbeat(pi: ExtensionAPI): void {
           if (ok) restore = { provider: ctx.model.provider, id: ctx.model.id };
         }
       }
-      log("fired", { job: job.name, model: job.model ?? "session" });
+      log("fired", { job: job.name, model: job.model ?? "session", reason });
       pi.sendMessage({ customType: "heartbeat", content: job.prompt, display: true, details: { origin: "agent:heartbeat", job: job.name } }, { triggerTurn: true });
     };
     void run();
@@ -150,7 +180,22 @@ export default function heartbeat(pi: ExtensionAPI): void {
     timer.unref?.();
   };
 
-  pi.on("session_start", async (_e, ctx) => { ctxRef = ctx; schedule(); });
+  pi.on("session_start", async (_e, ctx) => {
+    ctxRef = ctx;
+    // Catch-up: the machine may have been asleep when a job was due (the Mini sleeps aggressively).
+    // If today's slot has passed and the job has not run today, run it now instead of silently skipping.
+    const now = new Date();
+    for (const job of settingsOf().jobs ?? []) {
+      if (ranToday(job.name)) continue;
+      const due = todayOccurrenceMs(job.at, now);
+      if (due === null || due > now.getTime()) continue;
+      log("catch_up", { job: job.name, at: job.at, lateMin: Math.round((now.getTime() - due) / 60000) });
+      markRan(job.name);
+      fire(job, "catch-up");
+      break; // one at a time: keep the wake-up cheap
+    }
+    schedule();
+  });
   pi.on("agent_settled", async () => {
     if (restore) { await pi.setModel(restore as never).catch(() => false); restore = null; }
     if (pending) { const p = pending; pending = null; fire(p.job); return; }

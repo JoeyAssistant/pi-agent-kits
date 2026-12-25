@@ -25,6 +25,10 @@
 }
 ```
 
+## 💤 睡眠与补跑
+
+机器睡着时定时器会被冻结。唤醒后（`session_start`）扩展会检查**今天已过点但还没跑**的任务，**立刻补跑一次**（记录在 `~/.pi/agent/heartbeat/state.json`，同一天不重复）。
+
 ## 🚧 Limitations
 
 - 定时器随进程存活：daemon 重启后从 `session_start` 重新计算下一次；机器睡眠时任务会推迟到醒来后（DarkWake 下最多晚几十秒）

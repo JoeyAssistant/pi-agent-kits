@@ -113,3 +113,28 @@ describe("job scoping", () => {
     rmSync(dir, { recursive: true, force: true });
   });
 });
+
+describe("catch-up after sleep", () => {
+  it("fires a job whose slot already passed today (machine was asleep)", async () => {
+    vi.useFakeTimers(); vi.setSystemTime(new Date(2026, 11, 24, 9, 0, 0)); // 09:00, 07:30 already passed
+    const handlers: Record<string, Function[]> = {}; const sent: any[] = [];
+    const dir = mkdtempSync(join(tmpdir(), "hb-cu-"));
+    mkdirSync(join(dir, ".pi"), { recursive: true });
+    writeFileSync(join(dir, ".pi", "heartbeat.json"), JSON.stringify({ jobs: [{ name: "brief", at: "07:30", prompt: "p" }] }));
+    process.env.PI_CODING_AGENT_DIR = dir; // state file lives here → fresh, nothing ran today
+    heartbeat({
+      on: (ev: string, h: Function) => { (handlers[ev] ??= []).push(h); },
+      registerTool: () => {}, registerCommand: () => {},
+      getSettings: () => ({}), setModel: async () => true, sendMessage: (m: any) => sent.push(m),
+    } as any);
+    await handlers["session_start"]![0]!({}, { isIdle: () => true, cwd: dir, model: { provider: "x", id: "y" } });
+    expect(sent).toHaveLength(1);
+    expect(sent[0].content).toBe("p");
+    // and it must not fire again on the next session_start (already ran today)
+    sent.length = 0;
+    await handlers["session_start"]![0]!({}, { isIdle: () => true, cwd: dir, model: { provider: "x", id: "y" } });
+    expect(sent).toHaveLength(0);
+    rmSync(dir, { recursive: true, force: true });
+    delete process.env.PI_CODING_AGENT_DIR;
+  });
+});
