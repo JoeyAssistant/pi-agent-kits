@@ -44,7 +44,9 @@ export default function modelSwitch(pi: ExtensionAPI): void {
         if (hidden) return text(`❌ ${ref(hidden)} 不在本会话的模型范围内（--models / enabledModels）。可用：${list.map(ref).join(" · ")}`);
         return text(`❌ ${r.error}`);
       }
-      const target = r.model as Model;
+      // r.model may be a bare ref (bare-id path): resolve the full Model before setModel.
+      const target = (ctx.modelRegistry.find(r.model.provider, r.model.id) as Model | undefined);
+      if (!target) return text(`❌ 找不到模型 ${ref(r.model)}。`);
       const current = ctx.model as Model | undefined;
       if (current && current.provider === target.provider && current.id === target.id) return text(`当前已经是 ${ref(target)}，无需切换。`);
       if (!isAllowed(target, settings.allow)) return text(`❌ ${ref(target)} 不在允许范围（modelSwitch.allow）。允许：${settings.allow!.join(" · ")}`);

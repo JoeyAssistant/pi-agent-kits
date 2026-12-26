@@ -32,9 +32,11 @@ describe("schedule math", () => {
 
 describe("extension with fake pi", () => {
   let handlers: Record<string, Function[]>; let tools: Map<string, any>; let commands: Map<string, any>; let setModel: ReturnType<typeof vi.fn>; let sent: any[]; let settings: unknown; let current: any;
-  const emit = async (ev: string, payload: any = {}) => { for (const h of handlers[ev] ?? []) await h(payload, { isIdle: () => true, model: current }); };
+  const full = (m: any) => ({ ...m, name: m.id, input: ["text"], reasoning: true });
+  const registry = { find: (p: string, id: string) => ({ provider: p, id, name: id, input: ["text"], reasoning: true }) };
+  const emit = async (ev: string, payload: any = {}) => { for (const h of handlers[ev] ?? []) await h(payload, { isIdle: () => true, model: current, modelRegistry: registry }); };
   beforeEach(() => {
-    handlers = {}; tools = new Map(); commands = new Map(); sent = []; settings = {}; current = { provider: "zai-coding-cn", id: "glm-5.4" };
+    handlers = {}; tools = new Map(); commands = new Map(); sent = []; settings = {}; current = full({ provider: "zai-coding-cn", id: "glm-5.4" });
     setModel = vi.fn().mockImplementation(async (m: any) => { current = m; return true; });
     heartbeat({
       on: (ev: string, h: Function) => { (handlers[ev] ??= []).push(h); },
@@ -49,11 +51,11 @@ describe("extension with fake pi", () => {
     settings = { heartbeat: { jobs: [{ name: "brief", at: "07:30", prompt: "生成晨报", model: "zai-coding-cn/glm-5.3-flash" }] } };
     await emit("session_start");
     await vi.advanceTimersByTimeAsync(60_000);
-    expect(setModel).toHaveBeenCalledWith({ provider: "zai-coding-cn", id: "glm-5.3-flash" });
+    expect(setModel).toHaveBeenCalledWith(expect.objectContaining({ provider: "zai-coding-cn", id: "glm-5.3-flash", input: ["text"] }));
     expect(sent[0].m).toMatchObject({ customType: "heartbeat", content: "生成晨报", details: { origin: "agent:heartbeat", job: "brief" } });
     expect(sent[0].o).toEqual({ triggerTurn: true });
     await emit("agent_settled");
-    expect(setModel).toHaveBeenLastCalledWith({ provider: "zai-coding-cn", id: "glm-5.4" });
+    expect(setModel).toHaveBeenLastCalledWith(expect.objectContaining({ provider: "zai-coding-cn", id: "glm-5.4", input: ["text"] }));
   });
   it("busy at fire time: retries after retryMinutes and then runs; disabled → nothing scheduled", async () => {
     vi.useFakeTimers(); vi.setSystemTime(new Date(2026, 11, 24, 7, 29, 50));
@@ -61,13 +63,13 @@ describe("extension with fake pi", () => {
     await emit("session_start");
     (handlers["agent_settled"] ?? []) && ((handlers as any)._x = 0);
     // make the first check busy
-    const busyCtx = { isIdle: () => false, model: current };
+    const busyCtx = { isIdle: () => false, model: current, modelRegistry: registry };
     for (const h of handlers["session_start"] ?? []) await h({}, busyCtx);
     await vi.advanceTimersByTimeAsync(60_000);
     expect(sent).toHaveLength(0);
     await vi.advanceTimersByTimeAsync(60_000);
     expect(sent).toHaveLength(0); // still busy ctx
-    for (const h of handlers["session_start"] ?? []) await h({}, { isIdle: () => true, model: current });
+    for (const h of handlers["session_start"] ?? []) await h({}, { isIdle: () => true, model: current, modelRegistry: registry });
     await emit("agent_settled");
     await vi.advanceTimersByTimeAsync(60_000);
     expect(sent).toHaveLength(1);

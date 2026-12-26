@@ -6,6 +6,8 @@
  * keeps its full tool set (Feishu send, peers, skills). Optionally runs on a cheaper model and restores
  * the previous one afterwards. Never fires while the agent is busy — it retries a few minutes later.
  */
+import type { Model } from "@earendil-works/pi-ai";
+type AnyModel = Model<any>;
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -96,7 +98,7 @@ export function parseModel(spec: string): { provider: string; id: string } | nul
 export default function heartbeat(pi: ExtensionAPI): void {
   let timer: NodeJS.Timeout | null = null;
   let pending: { job: HeartbeatJob; tries: number } | null = null;
-  let restore: { provider: string; id: string } | null = null;
+  let restore: { model: AnyModel } | null = null;
   let ctxRef: { isIdle(): boolean; cwd?: string; model?: { provider: string; id: string } } | null = null;
 
   /** Jobs are scoped per repo: `<cwd>/.pi/heartbeat.json` wins over global settings.
@@ -149,10 +151,15 @@ export default function heartbeat(pi: ExtensionAPI): void {
     markRan(job.name);
     const run = async () => {
       if (job.model && ctx.model) {
-        const target = parseModel(job.model);
+        const spec = parseModel(job.model);
+        // setModel needs the full Model from the registry: a bare {provider,id} is accepted but
+        // crashes the request ("Cannot read properties of undefined (reading 'includes')").
+        const registry = (ctx as { modelRegistry?: { find: (p: string, id: string) => unknown } }).modelRegistry;
+        const target = spec && registry ? (registry.find(spec.provider, spec.id) as AnyModel | undefined) : undefined;
+        if (!target && spec) log("model_not_found", { model: job.model });
         if (target && (target.provider !== ctx.model.provider || target.id !== ctx.model.id)) {
           const ok = await pi.setModel(target as never).catch(() => false);
-          if (ok) restore = { provider: ctx.model.provider, id: ctx.model.id };
+          if (ok) restore = { model: ctx.model as AnyModel };
         }
       }
       log("fired", { job: job.name, model: job.model ?? "session", reason });
@@ -197,7 +204,7 @@ export default function heartbeat(pi: ExtensionAPI): void {
     schedule();
   });
   pi.on("agent_settled", async () => {
-    if (restore) { await pi.setModel(restore as never).catch(() => false); restore = null; }
+    if (restore) { await pi.setModel(restore.model as never).catch(() => false); restore = null; }
     if (pending) { const p = pending; pending = null; fire(p.job); return; }
     // Pick up settings edits (jobs added/removed while a run was in flight) without waiting for a reload.
     schedule();
