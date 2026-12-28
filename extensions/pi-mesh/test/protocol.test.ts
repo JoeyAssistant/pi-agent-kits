@@ -105,14 +105,18 @@ describe("config", () => {
   it("reads only known, well-typed settings", () => {
     expect(readSettings(null)).toEqual({});
     expect(readSettings([])).toEqual({});
-    expect(readSettings({ enabled: "yes", name: 1, peerTools: "bogus", limits: { maxQueue: 5, bogus: 1, maxConns: -1 } })).toEqual({ limits: { maxQueue: 5 } });
-    expect(readSettings({ enabled: true, name: "alpha", peerTools: ["read"], debug: true })).toEqual({ enabled: true, name: "alpha", peerTools: ["read"], debug: true });
+    expect(readSettings({ peerTools: "bogus", limits: { maxQueue: 5, bogus: 1, maxConns: -1 } })).toEqual({ limits: { maxQueue: 5 } });
+    expect(readSettings({ peerTools: ["read"], debug: true })).toEqual({ peerTools: ["read"], debug: true });
+    // A directory's settings are no node switch: every session opened there would come up as the same node.
+    expect(readSettings({ enabled: true, name: "alpha" })).toEqual({});
   });
 
-  it("resolves enablement: flag > settings > default off; never from env", () => {
+  it("resolves enablement: runtime > flag > this session's registration > default off; never from settings or env", () => {
     const env = { PI_MESH_HOME: "/tmp/x", PI_MESH_NAME: "sneaky" } as NodeJS.ProcessEnv;
     expect(resolveConfig({ cwd: "/a/alpha", env }).nodeEnabled).toBe(false);
-    expect(resolveConfig({ cwd: "/a/alpha", env, settings: { enabled: true } }).nodeEnabled).toBe(true);
+    expect(resolveConfig({ cwd: "/a/alpha", env, settings: { enabled: true, name: "alpha" } }).nodeEnabled).toBe(false);
+    expect(resolveConfig({ cwd: "/a/other", env, registration: "alpha" })).toMatchObject({ nodeEnabled: true, name: "alpha" });
+    expect(resolveConfig({ cwd: "/a/other", env, registration: "alpha", runtime: { enabled: false } }).nodeEnabled).toBe(false);
     expect(resolveConfig({ cwd: "/a/alpha", env, flagName: "fin" })).toMatchObject({ nodeEnabled: true, name: "fin", home: "/tmp/x" });
     expect(resolveConfig({ cwd: "/a/alpha", env, runtime: { enabled: false }, flagName: "fin" })).toMatchObject({ nodeEnabled: false });
     expect(resolveConfig({ cwd: "/a/alpha", env, runtime: { enabled: true, name: "rt" }, flagName: "fin" }).name).toBe("rt");

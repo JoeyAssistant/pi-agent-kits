@@ -5,11 +5,12 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { createConnection } from "node:net";
+import { join } from "node:path";
 import { registerMesh } from "../node.js";
 import { nodePaths } from "../config.js";
 import { cleanup, rawClient, tmpHome, waitFor } from "./helpers.js";
 
-function fakePi(opts: { cwd: string; flag?: string; settings?: unknown; mode?: string }) {
+function fakePi(opts: { cwd: string; flag?: string; settings?: unknown; mode?: string; sessionFile?: string | null; sessionName?: string; env?: NodeJS.ProcessEnv }) {
   const handlers = new Map<string, Array<(e: any, ctx: any) => any>>();
   const tools = new Map<string, any>();
   const commands = new Map<string, any>();
@@ -23,7 +24,11 @@ function fakePi(opts: { cwd: string; flag?: string; settings?: unknown; mode?: s
   const ctx = {
     cwd: opts.cwd, mode: opts.mode ?? "tui", model: { provider: "zai-coding-cn", id: "glm-5.3" },
     isIdle: () => state.idle, abort: () => { state.aborted++; state.idle = true; },
-    sessionManager: { getLeafId: () => (state.branch.at(-1)?.id as string | undefined) ?? null, getBranch: () => state.branch },
+    sessionManager: {
+      getLeafId: () => (state.branch.at(-1)?.id as string | undefined) ?? null, getBranch: () => state.branch,
+      getSessionFile: () => ("sessionFile" in opts ? opts.sessionFile : `/s/${opts.cwd.split("/").pop()}.jsonl`) ?? null,
+      getSessionId: () => `id-${opts.cwd.split("/").pop()}`,
+    },
     ui: { notify: (m: string, k?: string) => notices.push([m, k]), setStatus: () => {} },
   };
   const noop = () => {};
@@ -394,5 +399,111 @@ describe("extension entry (node.ts) with a fake pi", () => {
     const r = await run(A, "peer_ask", { peer: "nobody", text: "x" });
     expect(textOf(r)).toMatch(/unknown_peer/);
     expect(textOf(r)).toMatch(/\/mesh status/);
+  });
+
+  // ── registration: a session's own node switch ──────────────────────────────
+
+  const LIVENESS = Symbol.for("@agegr/pi-web/session-liveness/v1");
+  const mesh = (pi: ReturnType<typeof fakePi>) => pi.commands.get("mesh");
+
+  it("/mesh start remembers the session; the same session opened again comes up as that node by itself", async () => {
+    const file = join(home, "s-fin.jsonl");
+    writeFileSync(file, "");
+    const A = fakePi({ cwd: "/w/alpha", sessionFile: file });
+    await A.fire("session_start", {});
+    expect(existsSync(nodePaths(home, "alpha").sock)).toBe(false); // a client until told
+    await mesh(A).handler("start", A.ctx);
+    expect(A.notices.pop()?.[0]).toContain("已记住这条会话");
+    expect(JSON.parse(readFileSync(join(home, "registrations.json"), "utf8"))[file].name).toBe("alpha");
+    await A.fire("session_shutdown"); // the process that registered it goes away
+
+    const B = fakePi({ cwd: "/w/alpha", sessionFile: file }); // …the session is opened again, with no flag
+    await B.fire("session_start", {});
+    expect(B.notices.some(([m]) => m.includes("节点「alpha」已上线"))).toBe(true);
+    expect(existsSync(nodePaths(home, "alpha").sock)).toBe(true);
+    const status = B.sent.filter((s) => s.msg.customType === "mesh-status").at(-1);
+    await mesh(B).handler("", B.ctx);
+    expect(B.sent.filter((s) => s.msg.customType === "mesh-status").at(-1)?.msg.content).toContain("已记住这条会话");
+    expect(status).toBeUndefined();
+    await B.fire("session_shutdown");
+  });
+
+  it("/mesh stop forgets the session: opening it again leaves it a client", async () => {
+    const file = join(home, "s-fb.jsonl");
+    writeFileSync(file, "");
+    const A = fakePi({ cwd: "/w/beta", sessionFile: file });
+    await A.fire("session_start", {});
+    await mesh(A).handler("start beta", A.ctx);
+    await mesh(A).handler("stop", A.ctx);
+    expect(A.notices.pop()?.[0]).toContain("不再自动上线");
+    expect(existsSync(join(home, "registrations.json"))).toBe(true);
+    expect(JSON.parse(readFileSync(join(home, "registrations.json"), "utf8"))).toEqual({});
+    await A.fire("session_shutdown");
+    const B = fakePi({ cwd: "/w/beta", sessionFile: file });
+    await B.fire("session_start", {});
+    expect(existsSync(nodePaths(home, "beta").sock)).toBe(false);
+    expect(B.notices.some(([m]) => m.includes("已上线"))).toBe(false);
+  });
+
+  it("a name another session holds is refused before anything starts; a session without a file cannot be remembered", async () => {
+    const a = join(home, "s-a.jsonl"), b = join(home, "s-b.jsonl");
+    writeFileSync(a, ""); writeFileSync(b, "");
+    const A = fakePi({ cwd: "/w/a", sessionFile: a });
+    await A.fire("session_start", {});
+    await mesh(A).handler("start delta", A.ctx);
+    const B = fakePi({ cwd: "/w/b", sessionFile: b });
+    await B.fire("session_start", {});
+    await mesh(B).handler("start delta", B.ctx);
+    const refusal = B.notices.pop()?.[0] ?? "";
+    expect(refusal).toContain("已属于另一条会话");
+    expect(refusal).toContain("s-a.jsonl");
+    expect(existsSync(join(home, "nodes", "delta.sock"))).toBe(true); // A's socket, untouched
+    expect(Object.keys(JSON.parse(readFileSync(join(home, "registrations.json"), "utf8")))).toEqual([a]);
+    await A.fire("session_shutdown");
+
+    const C = fakePi({ cwd: "/w/c", sessionFile: null }); // not saved yet
+    await C.fire("session_start", {});
+    await mesh(C).handler("start health", C.ctx);
+    expect(C.notices.pop()?.[0]).toContain("还没有保存");
+  });
+
+  it("a directory's settings are no node switch; a registration of a session whose file is gone is dropped", async () => {
+    const gone = join(home, "s-gone.jsonl");
+    const A = fakePi({ cwd: "/w/alpha", sessionFile: join(home, "s-here.jsonl"), settings: { enabled: true, name: "alpha" } });
+    writeFileSync(join(home, "registrations.json"), JSON.stringify({ [gone]: { name: "beta", at: "t" } }));
+    writeFileSync(join(home, "s-here.jsonl"), "");
+    await A.fire("session_start", {});
+    expect(existsSync(nodePaths(home, "alpha").sock)).toBe(false); // settings alone: still a client
+    expect(JSON.parse(readFileSync(join(home, "registrations.json"), "utf8"))).toEqual({}); // pruned: that file is gone
+  });
+
+  it("under pi-web a registered node reports itself alive (Symbol.for registry), and stops doing so when it goes down", async () => {
+    const registered: Array<{ name: string; isActive(): boolean }> = [];
+    let dropped = 0;
+    (globalThis as unknown as Record<PropertyKey, unknown>)[LIVENESS] = {
+      version: 1,
+      register: (p: { name: string; isActive(): boolean }) => { registered.push(p); return () => { dropped++; }; },
+      hasActiveProvider: () => registered.some((p) => p.isActive()),
+    };
+    try {
+      const file = join(home, "s-live.jsonl");
+      writeFileSync(file, "");
+      const A = fakePi({ cwd: "/w/alpha", sessionFile: file });
+      await A.fire("session_start", {});
+      expect(registered).toHaveLength(0);
+      await mesh(A).handler("start alpha", A.ctx);
+      expect(registered).toHaveLength(1);
+      expect(registered[0]).toMatchObject({ name: "pi-mesh" });
+      expect(registered[0]?.isActive()).toBe(true);
+      await mesh(A).handler("stop", A.ctx);
+      expect(dropped).toBe(1);
+      expect(registered[0]?.isActive()).toBe(false);
+      await mesh(A).handler("start alpha", A.ctx);
+      expect(registered).toHaveLength(2);
+      await A.fire("session_shutdown");
+      expect(dropped).toBe(2);
+    } finally {
+      delete (globalThis as unknown as Record<PropertyKey, unknown>)[LIVENESS];
+    }
   });
 });

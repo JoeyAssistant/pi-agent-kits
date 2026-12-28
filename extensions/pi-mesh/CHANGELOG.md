@@ -2,6 +2,16 @@
 
 All notable changes to this project are documented here. The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed (breaking)
+- **A node is a session's property.** `/mesh start <name>` records the session in `~/.pi/agent/mesh/registrations.json` (keyed by session file, 0600) and it comes up as that node by itself whenever opened again — a terminal resume, a pi-web restart. `/mesh stop` forgets it. One name belongs to one session: a second session registering a taken name is refused and told which session holds it.
+- **`mesh.enabled` / `mesh.name` in settings no longer apply.** They were a directory's switch: every session opened there would come up as the same node. `--mesh-name` stays, for one explicit process.
+
+### Added
+- Under pi-web an online node reports itself alive through the host's session-liveness registry (keyed by `Symbol.for`), so it is not recycled as idle while a peer may ask it.
+- Registrations of sessions whose file is gone are dropped at the next start.
+
 ## [0.1.0] - 2026-12-24
 
 ### Added

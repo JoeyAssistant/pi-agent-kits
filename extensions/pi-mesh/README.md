@@ -16,7 +16,7 @@
 
 | 部件 | 做法 |
 |---|---|
-| **身份** | `--mesh-name <名>` / 项目 settings / `/mesh start` 三选一；默认**客户端模式**（只能发、不被问） |
+| **身份** | 归会话：`/mesh start <名>` 把**这条会话**记进 `registrations.json`，它再被打开（终端 resume、pi-web 重启）就自己上线；`--mesh-name <名>` 仅供单次显式指定。默认**客户端模式**（只能发、不被问） |
 | **发现** | 文件注册表 `~/.pi/agent/mesh/nodes/<名>.json`（0600，原子写）；读时试连 socket 判活；死 pid 自动 GC |
 | **收件箱** | Unix socket `nodes/<名>.sock`（0600），JSON Lines 协议，首行必须 `auth` |
 | **发件箱** | `peer_ask` / `peer_tell` / `peer_cancel` / `peer_list` 四个工具 |
@@ -32,25 +32,24 @@
 | 命令 | 作用 |
 |---|---|
 | `/mesh` 或 `/mesh status` | 本机模式 + 节点列表（在线 / 忙闲 / 排队 / pid） |
-| `/mesh start [名]` | 以节点身份上线（名字默认取 cwd） |
-| `/mesh stop` | 下线，回到客户端模式 |
+| `/mesh start [名]` | 以节点身份上线并**记住这条会话**（名字默认取 cwd）；一个名字只属于一条会话 |
+| `/mesh stop` | 下线并取消注册，回到客户端模式 |
 | `/mesh ask <节点> <问题>` | 从终端直接问一个节点 |
 | `/mesh tell <节点> <消息>` | 从终端直接发通知 |
 | `/mesh doctor` | 版本、模式、路径、限制、日志、修复提示 |
 
-上线的三种方式：
+上线的方式：
 
 ```bash
-# 1) daemon / launchd（推荐，不依赖项目 trust）
+# 1) 这条会话（推荐，终端和 pi-web 都一样）
+/mesh start alpha          # 记住：以后这条会话一打开就是这个节点
+/mesh stop                     # 下线并忘记
+
+# 2) 只这一次：启动参数
 pi --mode rpc --continue -e pi-feishu-handoff --mesh-name alpha
-
-# 2) 项目里声明（需 trust 该项目）
-# .pi/settings.json
-{ "mesh": { "enabled": true, "name": "alpha" } }
-
-# 3) 运行时
-/mesh start alpha
 ```
+
+没有第三种：`.pi/settings.json` 里的 `mesh.enabled` / `mesh.name` **不再生效**——那是目录的设置，同目录下每条会话（pi-web 里一次十几条）都会以同一个名字上线、互相抢名。
 
 ## 🛠️ Tools
 
@@ -72,8 +71,6 @@ pi --mode rpc --continue -e pi-feishu-handoff --mesh-name alpha
 ```json
 {
   "mesh": {
-    "enabled": false,
-    "name": "alpha",
     "debug": false,
     "peerTools": "readonly",
     "limits": { "maxQueue": 20, "ratePerMin": 10, "defaultAskWaitMs": 120000 }
@@ -84,7 +81,9 @@ pi --mode rpc --continue -e pi-feishu-handoff --mesh-name alpha
 - `peerTools`：`"readonly"`（默认）· `"all"` · `"none"` · 工具名数组——收到 peer 消息的 run 可用哪些工具
 - `limits`：连接数、排队上限、每节点并发、速率、hop、去重窗口、单条文本大小、等待超时等，见 `DEFAULT_LIMITS`
 
-环境变量 `PI_MESH_HOME` 可改根目录（默认 `~/.pi/agent/mesh`），供测试用。**环境变量不是开关**——subagent 会继承，所以上线只认 flag / settings / 命令。
+环境变量 `PI_MESH_HOME` 可改根目录（默认 `~/.pi/agent/mesh`），供测试用。**环境变量和 settings 都不是开关**——subagent 会继承环境变量；settings 是目录的。上线只认这条会话的注册、启动参数或命令。
+
+在 pi-web 里，在线的节点向宿主报活（session-liveness 注册表），不会被空闲回收——别的节点随时可能来问它。
 
 ## 🔒 Security and privacy
 

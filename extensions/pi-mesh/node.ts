@@ -2,7 +2,8 @@
  * pi-mesh glue: binds the pure modules (registry / inbox / client) to the pi extension API.
  *
  * Lifecycle (pi rebuilds the extension instance on newSession / switchSession / reload):
- *   session_start    → resolve config; client mode always; node mode when explicitly enabled
+ *   session_start    → resolve config; client mode always; node mode when this session says so
+ *                     (its registration, or --mesh-name): see registrations.ts
  *   before_agent_start → for peer-originated runs: apply tool whitelist + patch the `pi-mesh-peer` prompt section
  *   agent_settled    → reply to the peer, restore tools, admit the next queued ask
  *   session_shutdown → fail pending requests with session_replaced, close socket, deregister
@@ -13,12 +14,13 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { readFileSync } from "node:fs";
 import { Type } from "typebox";
 import { askPeer, cancelPeer, PeerDirectory, tellPeer, type AskResult, type PeerInfo } from "./client.js";
-import { allowedTools, ensureDir, ensureToken, nameFromCwd, nodePaths, PEER_SECTION, peerSystemPrompt, resolveConfig } from "./config.js";
+import { allowedTools, ensureDir, ensureToken, nameFromCwd, nodePaths, PEER_SECTION, peerSystemPrompt, resolveConfig, resolveHome } from "./config.js";
 import { hintFor, MeshError, type ErrorCode } from "./errors.js";
 import { Inbox, type InboxController, type InboxRequest, type TellRequest } from "./inbox.js";
 import { MeshLogger } from "./log.js";
 import { CAPS, CUSTOM_TYPE, PROTOCOL_VERSION } from "./protocol.js";
 import { makeRecord, pidAlive, Registry } from "./registry.js";
+import { pruneRegistrations, registrationFor, removeRegistration, setRegistration } from "./registrations.js";
 
 type EvLog = (ev: string, data?: Record<string, unknown>) => void;
 interface State {
@@ -38,12 +40,27 @@ interface State {
   peerRunActive: boolean;
   runtimeOverride: { enabled: boolean; name?: string } | null;
   startedAt: number;
+  /** True while this session is registered as a node (survives a restart). */
+  registered: boolean;
+  unregisterLiveness: (() => void) | null;
+}
+
+/**
+ * pi-web's session-liveness registry: a registered node must outlive the host's idle shutdown,
+ * since any peer may ask it at any time. pi-web stores the registry on globalThis under
+ * `Symbol.for(key)` — a string key finds nothing there. A TUI or a plain rpc process has none.
+ */
+const LIVENESS_REGISTRY_KEY = "@agegr/pi-web/session-liveness/v1";
+const LIVENESS_REGISTRY_SYMBOL = Symbol.for(LIVENESS_REGISTRY_KEY);
+function livenessRegistry(): { register?: (provider: unknown) => () => void } | undefined {
+  const g = globalThis as unknown as Record<PropertyKey, { register?: (provider: unknown) => () => void } | undefined>;
+  return g[LIVENESS_REGISTRY_SYMBOL] ?? g[LIVENESS_REGISTRY_KEY];
 }
 
 const text = (s: string) => ({ content: [{ type: "text" as const, text: s }], details: {} });
 
 export function registerMesh(pi: ExtensionAPI): void {
-  const st: State = { ctx: null, log: new MeshLogger(), registry: null, dir: null, inbox: null, nodeName: null, savedTools: null, currentReq: null, peerHop: null, runFromId: null, peerRunActive: false, runtimeOverride: null, startedAt: Date.now() };
+  const st: State = { ctx: null, log: new MeshLogger(), registry: null, dir: null, inbox: null, nodeName: null, savedTools: null, currentReq: null, peerHop: null, runFromId: null, peerRunActive: false, runtimeOverride: null, startedAt: Date.now(), registered: false, unregisterLiveness: null };
   const ev: EvLog = (name, data) => st.log.log(name, data);
 
   pi.registerFlag("mesh-name", { type: "string", description: "以 pi-mesh 节点身份启动并注册该名字（默认仅客户端模式：可问别人，不被问）" });
@@ -55,6 +72,29 @@ export function registerMesh(pi: ExtensionAPI): void {
   const say = (ctx: ExtensionContext | null, msg: string, kind: "info" | "warning" | "error" = "info") => { try { ctx?.ui.notify(msg, kind); } catch { /* ignore */ } };
 
   const leafId = (): string | null => (st.ctx ? st.ctx.sessionManager.getLeafId() : null);
+  /** This session's file, or null before it has one (nothing to register by). */
+  const sessionFile = (): string | null => {
+    const file = st.ctx?.sessionManager?.getSessionFile?.();
+    return typeof file === "string" && file ? file : null;
+  };
+
+  // ── liveness (pi-web) ────────────────────────────────────────────────────
+  // While this session is a node it must outlive the host's idle shutdown: any peer may ask it at
+  // any time. Hosts that care expose a liveness registry on globalThis; elsewhere nothing happens.
+  // The host still owns the lifecycle — we only say "I am active".
+  const registerLiveness = (): void => {
+    const registry = livenessRegistry();
+    const ctx = st.ctx;
+    if (!registry?.register || !ctx) return;
+    unregisterLiveness();
+    st.unregisterLiveness = registry.register({
+      name: "pi-mesh",
+      sessionId: ctx.sessionManager.getSessionId(),
+      sessionFile: sessionFile() ?? undefined,
+      isActive: () => st.inbox !== null,
+    });
+  };
+  const unregisterLiveness = (): void => { st.unregisterLiveness?.(); st.unregisterLiveness = null; };
 
   /** Final assistant text appended after `afterId` (the leaf when the peer run started); "" when this run produced none. */
   function lastAssistantText(ctx: ExtensionContext, afterId: string | null): string {
@@ -151,7 +191,16 @@ export function registerMesh(pi: ExtensionAPI): void {
     let settings: unknown;
     try { settings = (pi.getSettings() as Record<string, unknown> | undefined)?.mesh; } catch { settings = undefined; }
     const flag = pi.getFlag("mesh-name");
-    cfg = resolveConfig({ flagName: typeof flag === "string" && flag ? flag : undefined, settings, runtime: st.runtimeOverride, cwd: ctx.cwd, env: process.env });
+    st.log = new MeshLogger({ path: resolveConfig({ cwd: ctx.cwd, env: process.env }).logFile, debug: false });
+    // The registration is this session's; registrations of sessions whose file is gone are dropped.
+    const dropped = pruneRegistrations(resolveHome(process.env));
+    if (dropped) ev("registrations_pruned", { dropped });
+    const registration = registrationFor(resolveHome(process.env), sessionFile());
+    st.registered = registration !== null;
+    cfg = resolveConfig({
+      flagName: typeof flag === "string" && flag ? flag : undefined, settings, runtime: st.runtimeOverride,
+      registration: registration?.name ?? null, cwd: ctx.cwd, env: process.env,
+    });
     st.log = new MeshLogger({ path: cfg.logFile, debug: cfg.debug });
     st.registry = new Registry(cfg.home, (name, data) => st.log.dbg(name, data));
     st.dir = new PeerDirectory({
@@ -164,8 +213,8 @@ export function registerMesh(pi: ExtensionAPI): void {
         say(st.ctx, `📩 ${peer} 的迟到回复已到达（request ${m.id.slice(0, 12)}），下一轮注入。`);
       },
     });
-    ev("session_start", { mode: ctx.mode ?? "?", node: cfg.nodeEnabled, name: cfg.name });
-    if (cfg.nodeEnabled) await startNode(ctx, cfg.name);
+    ev("session_start", { mode: ctx.mode ?? "?", node: cfg.nodeEnabled, name: cfg.name, registered: st.registered });
+    if (cfg.nodeEnabled && await startNode(ctx, cfg.name)) registerLiveness();
   });
 
   // ── run shaping & routing ─────────────────────────────────────────────────
@@ -208,7 +257,7 @@ export function registerMesh(pi: ExtensionAPI): void {
 
   // /new, /resume and exit all abort → waitForIdle(); without this the settle→drain loop would keep starting queued peer runs and never go idle.
   pi.on("session_before_switch", async () => { st.inbox?.stop(); });
-  pi.on("session_shutdown", async () => { st.inbox?.stop(); await stopNode("shutdown"); st.dir?.closeAll(); });
+  pi.on("session_shutdown", async () => { st.inbox?.stop(); await stopNode("shutdown"); st.dir?.closeAll(); unregisterLiveness(); });
 
   // ── tools ─────────────────────────────────────────────────────────────────
 
@@ -290,7 +339,7 @@ export function registerMesh(pi: ExtensionAPI): void {
 
   const SUB = ["status", "start", "stop", "ask", "tell", "doctor"];
   pi.registerCommand("mesh", {
-    description: "pi-mesh 节点通信（无参 = 状态；start/stop/ask/tell/doctor）",
+    description: "pi-mesh 节点通信：/mesh 看状态 · /mesh start [名] 让这条会话作为节点上线并记住 · /mesh stop 下线并取消注册 · /mesh ask|tell|doctor",
     getArgumentCompletions: (prefix) => {
       const parts = prefix.split(/\s+/);
       if (parts.length <= 1) return SUB.filter((s) => s.startsWith(prefix)).map((s) => ({ value: s, label: s }));
@@ -306,21 +355,34 @@ export function registerMesh(pi: ExtensionAPI): void {
           case "status": {
             if (!st.dir) return say(ctx, "pi-mesh 尚未初始化。", "warning");
             const peers = await st.dir.list(cfg.name);
-            const me = st.inbox ? `本机：节点「${st.nodeName}」在线 · ${st.inbox.busy ? "忙碌" : "空闲"}${st.inbox.queueLength ? ` · 排队 ${st.inbox.queueLength}` : ""}` : `本机：客户端模式（${cfg.name}）· 只能发不能收 · /mesh start 上线`;
+            const me = st.inbox ? `本机：节点「${st.nodeName}」在线 · ${st.inbox.busy ? "忙碌" : "空闲"}${st.inbox.queueLength ? ` · 排队 ${st.inbox.queueLength}` : ""}${st.registered ? " · 已记住这条会话" : ""}` : `本机：客户端模式（${cfg.name}）· 只能发不能收 · /mesh start 上线`;
             return pi.sendMessage({ customType: "mesh-status", content: `${me}\n${renderPeers(peers)}`, display: true }, {});
           }
           case "start": {
             const name = arg || cfg.name;
-            st.runtimeOverride = { enabled: true, name };
             if (st.inbox) return say(ctx, `已是节点「${st.nodeName}」。先 /mesh stop 再换名。`, "warning");
-            await startNode(ctx, name);
-            return;
+            // Register first: a name another session holds is refused before anything is started.
+            const home = cfg.home;
+            const registered = setRegistration(home, sessionFile(), name);
+            if (!registered.ok) return say(ctx, `⚠️ pi-mesh：${registered.reason}`, "warning");
+            st.runtimeOverride = { enabled: true, name };
+            if (!(await startNode(ctx, name))) { // a live process holds the name (--mesh-name, another host)
+              removeRegistration(home, sessionFile());
+              st.runtimeOverride = null;
+              return;
+            }
+            st.registered = true;
+            registerLiveness();
+            return say(ctx, `🔌 pi-mesh 节点「${name}」已上线；已记住这条会话，再次打开时自动上线。`);
           }
           case "stop": {
             st.runtimeOverride = { enabled: false };
-            if (!st.inbox) return say(ctx, "当前不是节点。");
+            const forgotten = removeRegistration(cfg.home, sessionFile());
+            st.registered = false;
+            unregisterLiveness();
+            if (!st.inbox) return say(ctx, forgotten ? "🔁 已取消这条会话的节点注册；它当前没有在线。" : "当前不是节点。");
             await stopNode("stop");
-            return say(ctx, "🔁 pi-mesh 节点已下线，回到客户端模式。");
+            return say(ctx, `🔁 pi-mesh 节点已下线，回到客户端模式${forgotten ? "，并不再自动上线" : ""}。`);
           }
           case "ask": {
             const sp = arg.indexOf(" ");

@@ -8,7 +8,7 @@ Install it and a pi process can `peer_ask` another pi process and get the reply,
 
 | Part | Mechanism |
 |---|---|
-| **Identity** | `--mesh-name <name>` / project settings / `/mesh start`; **client mode by default** (can send, cannot be asked) |
+| **Identity** | Per session: `/mesh start <name>` records **this session** in `registrations.json`, and whenever it is opened again (a terminal resume, a pi-web restart) it comes up as that node; `--mesh-name <name>` for one explicit run. **Client mode by default** (can send, cannot be asked) |
 | **Discovery** | File registry `~/.pi/agent/mesh/nodes/<name>.json` (0600, atomic writes); sockets are probed at read time; dead pids are GC'd |
 | **Inbox** | Unix socket `nodes/<name>.sock` (0600), JSON Lines, first line must be `auth` |
 | **Outbox** | Tools `peer_ask` / `peer_tell` / `peer_cancel` / `peer_list` |
@@ -21,7 +21,7 @@ Install it and a pi process can `peer_ask` another pi process and get the reply,
 
 `/mesh` (status) · `/mesh start [name]` · `/mesh stop` · `/mesh ask <peer> <text>` · `/mesh tell <peer> <text>` · `/mesh doctor`
 
-Go online as a node: `--mesh-name <name>` (daemons) · `.pi/settings.json` `{"mesh":{"enabled":true,"name":"…"}}` (trusted projects) · `/mesh start <name>` (runtime).
+Go online as a node: `/mesh start <name>` records this session in `registrations.json` (recommended; a terminal and pi-web alike) and it comes up by itself whenever opened again · `--mesh-name <name>` for this one process only. There is no third way: `mesh.enabled` / `mesh.name` in a project's `.pi/settings.json` no longer apply — a directory's setting would bring every session opened there (a dozen at once under pi-web) up as the same node.
 
 ## 🛠️ Tools
 
@@ -34,7 +34,9 @@ While waiting, progress is reported every 5 s; Esc cancels and sends `cancel` to
 
 ## ⚙️ Settings
 
-`mesh: { enabled?, name?, debug?, peerTools?: "readonly"|"all"|"none"|string[], limits?: {...} }` in user or project settings. `PI_MESH_HOME` overrides the root directory (tests). Environment variables are deliberately not a switch (subagents inherit them).
+`mesh: { debug?, peerTools?: "readonly"|"all"|"none"|string[], limits?: {...} }` in user or project settings — tuning only, no node switch. `PI_MESH_HOME` overrides the root directory (tests). Neither settings nor environment variables turn a process into a node (subagents inherit the environment; settings are a directory's): only this session's registration, `--mesh-name`, or `/mesh start` do.
+
+Under pi-web an online node reports itself alive through the host's session-liveness registry, so it is not recycled as idle while a peer may ask it.
 
 ## 🔒 Security and privacy
 

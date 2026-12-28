@@ -1,10 +1,13 @@
 /**
  * Configuration resolution: home directory, node name/enablement, limits, token material.
- * Precedence for the node switch (any one enables node mode):
- *   1. `/mesh start [name]` (runtime)
- *   2. `--mesh-name <name>` CLI flag (recommended for daemons; needs no project trust)
- *   3. settings `mesh: { enabled: true, name: "..." }` (user or trusted project settings)
- * Environment variables are deliberately NOT a switch (subagents inherit them).
+ * Precedence for the node switch:
+ *   1. `/mesh start [name]` / `/mesh stop` (this session, right now)
+ *   2. `--mesh-name <name>` CLI flag (this process only; needs no project trust)
+ *   3. The session's registration (`registrations.json`: `/mesh start` remembers the session)
+ * Without any of these a pi is a client: it can ask, it is not asked.
+ * Settings files carry no node switch: they are a directory's, and every session opened there —
+ * under pi-web, a dozen at once — would come up as the same node. Environment variables are
+ * deliberately not a switch either (subagents inherit them).
  */
 import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -15,8 +18,6 @@ export { NAME_RE };
 export type PeerToolPolicy = "all" | "readonly" | "none" | string[];
 
 export interface MeshSettings {
-  enabled?: boolean;
-  name?: string;
   debug?: boolean;
   peerTools?: PeerToolPolicy;
   limits?: Partial<Limits>;
@@ -46,8 +47,6 @@ export function readSettings(raw: unknown): MeshSettings {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
   const m = raw as Record<string, unknown>;
   const out: MeshSettings = {};
-  if (typeof m.enabled === "boolean") out.enabled = m.enabled;
-  if (typeof m.name === "string") out.name = m.name;
   if (typeof m.debug === "boolean") out.debug = m.debug;
   const pt = m.peerTools;
   if (pt === "all" || pt === "readonly" || pt === "none") out.peerTools = pt;
@@ -77,6 +76,8 @@ export interface ResolveInput {
   flagName?: string;
   settings?: unknown;
   runtime?: { enabled: boolean; name?: string } | null;
+  /** The name this session is registered under (registrations.ts), or null when it is not. */
+  registration?: string | null;
   cwd: string;
   env?: NodeJS.ProcessEnv;
   selfName?: string;
@@ -86,8 +87,8 @@ export function resolveConfig(input: ResolveInput): MeshConfig {
   const env = input.env ?? process.env;
   const s = readSettings(input.settings);
   const home = resolveHome(env);
-  let name = input.runtime?.name ?? input.flagName ?? s.name ?? input.selfName ?? nameFromCwd(input.cwd);
-  const enabled = input.runtime?.enabled ?? (input.flagName ? true : (s.enabled ?? false));
+  let name = input.runtime?.name ?? input.flagName ?? input.registration ?? input.selfName ?? nameFromCwd(input.cwd);
+  const enabled = input.runtime?.enabled ?? (input.flagName ? true : input.registration != null);
   if (!NAME_RE.test(name)) name = nameFromCwd("/" + name);
   return {
     nodeEnabled: enabled,
