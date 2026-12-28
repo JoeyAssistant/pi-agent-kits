@@ -156,14 +156,18 @@ export function registerMesh(pi: ExtensionAPI): void {
 
   // ── node lifecycle ────────────────────────────────────────────────────────
 
-  async function startNode(ctx: ExtensionContext, name: string): Promise<boolean> {
+  /**
+   * Come up as `name`. `quiet`: say nothing on a refusal — the caller is about to retry (a
+   * restart race: the previous process that held the name is still shutting down).
+   */
+  async function startNode(ctx: ExtensionContext, name: string, quiet = false): Promise<boolean> {
     if (!st.registry) return false;
     const home = st.registry.home;
     const paths = nodePaths(home, name);
     ensureDir(paths.dir);
     if (await st.registry.isNameTaken(name)) {
       const holder = st.registry.get(name);
-      report(ctx, `⚠️ pi-mesh：节点名「${name}」已被 pid ${holder?.pid} 占用，本会话保持客户端模式。换名：/mesh start <新名>`, "warning");
+      if (!quiet) report(ctx, `⚠️ pi-mesh：节点名「${name}」已被 pid ${holder?.pid} 占用，本会话保持客户端模式。换名：/mesh start <新名>`, "warning");
       ev("start_refused", { name, holder: holder?.pid });
       return false;
     }
@@ -225,7 +229,18 @@ export function registerMesh(pi: ExtensionAPI): void {
       },
     });
     ev("session_start", { mode: ctx.mode ?? "?", node: cfg.nodeEnabled, name: cfg.name, registered: st.registered });
-    if (cfg.nodeEnabled && await startNode(ctx, cfg.name)) registerLiveness();
+    if (!cfg.nodeEnabled) return;
+    // A registered session comes up by itself. When the name is still held — a host restarting
+    // brings the new process up while the old one is shutting down — wait for it to let go,
+    // and only then say so if it never did.
+    let up = await startNode(ctx, cfg.name, st.registered);
+    for (let attempt = 1; !up && st.registered && attempt <= 3; attempt++) {
+      ev("node_up_retry", { name: cfg.name, attempt });
+      await new Promise((resolve) => setTimeout(resolve, 2000 * attempt));
+      if (st.runtimeOverride?.enabled === false) return; // /mesh stop meanwhile
+      up = await startNode(ctx, cfg.name, attempt < 3);
+    }
+    if (up) registerLiveness();
   });
 
   // ── run shaping & routing ─────────────────────────────────────────────────

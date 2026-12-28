@@ -430,6 +430,25 @@ describe("extension entry (node.ts) with a fake pi", () => {
     await B.fire("session_shutdown");
   });
 
+  it("a restart race: the name still held by the previous process, the new one waits for it and comes up", async () => {
+    const file = join(home, "s-race.jsonl");
+    writeFileSync(file, "");
+    const A = fakePi({ cwd: "/w/alpha", sessionFile: file });
+    await A.fire("session_start", {});
+    await mesh(A).handler("start alpha", A.ctx);
+    expect(existsSync(nodePaths(home, "alpha").sock)).toBe(true);
+    // The host restarts: B is started while A is still shutting down…
+    const B = fakePi({ cwd: "/w/alpha", sessionFile: file });
+    const started = B.fire("session_start", {});
+    await new Promise((r) => setTimeout(r, 500));
+    expect(B.notices.some(([m]) => m.includes("已被 pid"))).toBe(false); // quiet while it waits
+    await A.fire("session_shutdown"); // …and lets go
+    await started;
+    expect(B.notices.some(([m]) => m.includes("节点「alpha」在线"))).toBe(true);
+    expect(JSON.parse(readFileSync(nodePaths(home, "alpha").record, "utf8")).pid).toBe(process.pid);
+    await B.fire("session_shutdown");
+  }, 15_000);
+
   it("/mesh stop forgets the session: opening it again leaves it a client", async () => {
     const file = join(home, "s-fb.jsonl");
     writeFileSync(file, "");
