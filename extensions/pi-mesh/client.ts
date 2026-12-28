@@ -21,8 +21,9 @@ export class PeerConnection {
   private readonly parser: FrameParser;
   private waiters: Waiter[] = [];
   private closed = false;
+  private closeListeners: (() => void)[] = [];
 
-  private constructor(readonly sock: Socket, readonly peer: string, private readonly limits: Limits, private readonly log: Log, private readonly onLate: (m: ReplyMsg) => void) {
+  private constructor(readonly sock: Socket, readonly peer: string, private readonly limits: Limits, private readonly log: Log, private readonly onLate: (m: ReplyMsg) => void, private readonly onReplyDelivered?: (id: string) => void) {
     this.parser = new FrameParser(limits.maxLineBytes);
     sock.setNoDelay(true);
     sock.setEncoding("utf8"); sock.on("data", (d: string) => this.onData(d));
@@ -31,13 +32,13 @@ export class PeerConnection {
   }
 
   /** Connect, authenticate and handshake. Retries once on transient socket errors. `selfName` is sent with the auth line so the peer can pin every later `from` to this connection. */
-  static async connect(sockPath: string, peer: string, token: string, limits: Limits, log: Log, onLate: (m: ReplyMsg) => void, selfName?: string): Promise<PeerConnection> {
+  static async connect(sockPath: string, peer: string, token: string, limits: Limits, log: Log, onLate: (m: ReplyMsg) => void, selfName?: string, onReplyDelivered?: (id: string) => void): Promise<PeerConnection> {
     let last: MeshError | null = null;
     for (let attempt = 0; attempt < 2; attempt++) {
       let conn: PeerConnection | null = null;
       try {
         const sock = await dial(sockPath, limits.connectMs);
-        conn = new PeerConnection(sock, peer, limits, log, onLate);
+        conn = new PeerConnection(sock, peer, limits, log, onLate, onReplyDelivered);
         conn.sock.write(encode(selfName ? { type: "auth", token, name: selfName } : { type: "auth", token }));
         const first = await conn.wait((m) => m.type === "hello" || m.type === "error", 3000, "handshake");
         if (first.type === "error") throw new MeshError((first as ErrorMsg).code as ErrorCode, (first as ErrorMsg).message);
@@ -56,6 +57,9 @@ export class PeerConnection {
   }
 
   get alive(): boolean { return !this.closed && !this.sock.destroyed; }
+
+  /** Run `fn` once this connection closes (it may already have). */
+  whenClosed(fn: () => void): void { if (this.closed) fn(); else this.closeListeners.push(fn); }
 
   send(msg: InboundMsg): void { if (this.alive) this.sock.write(encode(msg)); }
 
@@ -93,9 +97,16 @@ export class PeerConnection {
     if (m.type !== "reply") return;
     try { this.onLate(m as ReplyMsg); }
     catch (e) { this.log("late_reply_failed", { peer: this.peer, id: (m as ReplyMsg).id, message: String(e) }); }
+    finally { this.onReplyDelivered?.((m as ReplyMsg).id); }
   }
 
-  private onClose(): void { if (this.closed) return; this.closed = true; this.failAll(new MeshError("offline", `${this.peer} closed the connection`)); }
+  private onClose(): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.failAll(new MeshError("offline", `${this.peer} closed the connection`));
+    for (const fn of this.closeListeners) { try { fn(); } catch { /* a listener must not break teardown */ } }
+    this.closeListeners = [];
+  }
   private failAll(e: MeshError): void { for (const w of this.waiters.splice(0)) { clearTimeout(w.timer); w.reject(e); } }
 }
 
@@ -121,18 +132,23 @@ export interface DirectoryOptions {
   log: Log;
   /** Called when a reply arrives for an ask that already timed out. */
   onLateReply: (peer: string, m: ReplyMsg) => void;
+  /**
+   * Called when a parked (timed-out) ask can no longer receive its reply: the peer
+   * went away, or the pool evicted it. The ask is lost until the caller re-sends it.
+   */
+  onParkedLost?: (peer: string, id: string, reason: "offline" | "evicted") => void;
 }
 
-const BG_POOL_MAX = 8;
-const BG_TTL_MS = 10 * 60_000;
+/** Parked connections are kept until their reply arrives or the peer goes away; there is no time limit. Only this many are kept at once. */
+const BG_POOL_MAX = 32;
 
 export class PeerDirectory {
-  private bg: PeerConnection[] = [];
+  private bg: { conn: PeerConnection; ids: Set<string> }[] = [];
   constructor(private readonly o: DirectoryOptions) {}
 
   get selfName(): string { return this.o.selfName; }
   get limits(): Limits { return this.o.limits; }
-  isParked(conn: PeerConnection): boolean { return this.bg.includes(conn); }
+  isParked(conn: PeerConnection): boolean { return this.bg.some((b) => b.conn === conn); }
 
   async list(exclude?: string, withStatus = true): Promise<PeerInfo[]> {
     const peers = await this.o.registry.list(exclude);
@@ -157,21 +173,46 @@ export class PeerDirectory {
   }
 
   async connectRecord(r: NodeRecord): Promise<PeerConnection> {
-    try { return await PeerConnection.connect(r.sock, r.name, this.o.tokenFor(r.name), this.o.limits, this.o.log, (m) => this.o.onLateReply(r.name, m), this.o.selfName); }
+    try {
+      return await PeerConnection.connect(r.sock, r.name, this.o.tokenFor(r.name), this.o.limits, this.o.log, (m) => this.o.onLateReply(r.name, m), this.o.selfName, (id) => this.unparkById(id));
+    }
     catch (e) { throw asMeshError(e, "offline"); }
   }
 
   async connect(name: string): Promise<PeerConnection> { return this.connectRecord(this.record(name)); }
 
-  /** Keep a timed-out ask's connection so its late reply can be surfaced. */
-  park(conn: PeerConnection): void {
-    if (this.bg.length >= BG_POOL_MAX) this.bg.shift()?.close();
-    this.bg.push(conn);
-    const t = setTimeout(() => { conn.close(); this.bg = this.bg.filter((c) => c !== conn); }, BG_TTL_MS);
-    t.unref?.();
+  /**
+   * Keep a timed-out ask's connection so its late reply can be surfaced. Kept until the
+   * reply arrives or the peer goes away — never closed on a timer, since a long task may
+   * answer hours later. When the pool is full the oldest parked ask is evicted and
+   * reported through `onParkedLost`, so the caller can re-send instead of waiting forever.
+   */
+  park(conn: PeerConnection, id: string): void {
+    if (this.bg.length >= BG_POOL_MAX) {
+      const old = this.bg.shift();
+      if (old) {
+        old.conn.close();
+        for (const oldId of old.ids) this.o.onParkedLost?.(old.conn.peer, oldId, "evicted");
+      }
+    }
+    const entry = { conn, ids: new Set([id]) };
+    this.bg.push(entry);
+    conn.whenClosed(() => {
+      if (!this.bg.includes(entry)) return;
+      this.bg = this.bg.filter((b) => b !== entry);
+      for (const lost of entry.ids) this.o.onParkedLost?.(conn.peer, lost, "offline");
+    });
   }
 
-  closeAll(): void { for (const c of this.bg) c.close(); this.bg = []; }
+  /** A parked ask's reply arrived: forget it, and close the connection when it carried nothing else. */
+  unparkById(id: string): void {
+    const entry = this.bg.find((b) => b.ids.has(id));
+    if (!entry) return;
+    entry.ids.delete(id);
+    if (entry.ids.size === 0) { this.bg = this.bg.filter((b) => b !== entry); entry.conn.close(); }
+  }
+
+  closeAll(): void { for (const b of this.bg) b.conn.close(); this.bg = []; }
 }
 
 // ── Operations ──────────────────────────────────────────────────────────────
@@ -224,7 +265,7 @@ export async function askPeer(dir: PeerDirectory, peer: string, text: string, op
       return { status: "answered", peer, id, text: reply.text, position, ms: Date.now() - t0 };
     } catch (e) {
       const me = asMeshError(e);
-      if (me.code === "timeout") { dir.park(conn); return { status: "timeout", peer, id, position, ms: Date.now() - t0 }; }
+      if (me.code === "timeout") { dir.park(conn, id); return { status: "timeout", peer, id, position, ms: Date.now() - t0 }; }
       throw me;
     } finally { clearInterval(beat); }
   } catch (e) { return errAsk(peer, id, e, t0); }

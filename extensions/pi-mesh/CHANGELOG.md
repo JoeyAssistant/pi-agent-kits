@@ -49,3 +49,7 @@ All notable changes to this project are documented here. The format is based on 
 - 78 automated tests (was 63) covering all of the above.
 
 [0.1.0]: https://github.com/JoeyAssistant/pi-agent-kits/releases/tag/pi-mesh-v0.1.0
+
+## 2026-12-28
+
+- **去掉晚到回复的 10 分钟上限。** `peer_ask` 超时后连接留在后台池，此前 10 分钟一到就关，长任务的回复会静默丢失。现在不设时间上限，只在对方下线或池满（上限由 8 提到 32）被挤时丢失，并向提问方会话发 `[mesh parked-lost]` 明确通知原因，由提问方决定是否重发。

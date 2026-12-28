@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createServer } from "node:net";
 import { readFileSync } from "node:fs";
 import { askPeer, cancelPeer, PeerConnection, PeerDirectory, tellPeer, type PeerInfo } from "../client.js";
@@ -63,10 +63,43 @@ describe("client ↔ inbox integration", () => {
     await waitFor(() => ctl.started.length === 1);
     const r = await p;
     expect(r.status).toBe("timeout");
-    expect(dir.isParked((dir as any).bg[0])).toBe(true);
+    expect(dir.isParked((dir as any).bg[0].conn)).toBe(true);
     settleNow(inbox, ctl, "better late than never");
     await waitFor(() => late.length === 1);
     expect(late[0]).toEqual({ peer: "alpha", text: "better late than never" });
+  });
+
+  it("askPeer: a parked ask carries no timer of its own — the only way out is its reply or the peer going away", async () => {
+    const p = askPeer(dir, "alpha", "slow", { waitMs: 200 });
+    expect((await p).status).toBe("timeout");
+    expect((dir as any).bg.length).toBe(1);
+    // A parked entry used to arm a 10-minute close timer; nothing may be pending on its behalf now.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      vi.advanceTimersByTime(24 * 60 * 60_000);
+      expect((dir as any).bg.length).toBe(1);
+      expect(dir.isParked((dir as any).bg[0].conn)).toBe(true);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("askPeer: once a parked reply is delivered the parked entry is released; a parked ask whose peer goes away is reported lost, never silently dropped", async () => {
+    const lost: { peer: string; id: string; reason: string }[] = [];
+    (dir as any).o.onParkedLost = (peer: string, id: string, reason: string) => lost.push({ peer, id, reason });
+    const p = askPeer(dir, "alpha", "slow", { waitMs: 200 });
+    const r = await p;
+    expect(r.status).toBe("timeout");
+    expect((dir as any).bg.length).toBe(1);
+    settleNow(inbox, ctl, "done");
+    await waitFor(() => late.length === 1);
+    expect((dir as any).bg.length).toBe(0);
+
+    const q = await askPeer(dir, "alpha", "slow again", { waitMs: 200 });
+    expect(q.status).toBe("timeout");
+    expect((dir as any).bg.length).toBe(1);
+    await inbox.close(); // the peer goes away
+    await waitFor(() => lost.length === 1);
+    expect(lost[0]).toMatchObject({ peer: "alpha", id: q.id, reason: "offline" });
+    expect((dir as any).bg.length).toBe(0);
   });
 
   it("askPeer: abort signal sends cancel and reports canceled", async () => {

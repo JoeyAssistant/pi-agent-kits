@@ -222,6 +222,11 @@ export function registerMesh(pi: ExtensionAPI): void {
       registry: st.registry, limits: cfg.limits, selfName: cfg.name, log: ev,
       tokenFor: (peer) => readToken(nodePaths(cfg.home, peer).token),
       // Runs inside a socket "data" callback; PeerConnection.route() contains a throw from pi.sendMessage (assertActive after /reload).
+      onParkedLost: (peer, id, reason) => {
+        ev("parked_lost", { peer, id, reason });
+        pi.sendMessage({ customType: "mesh-parked-lost", content: `[mesh parked-lost from:${peer} request:${id} reason:${reason}]`, display: true, details: { peer, id, reason } }, {});
+        say(st.ctx, `⚠️ ${peer} 的请求 ${id.slice(0, 12)} 已无法送达回复（${reason === "offline" ? "对方已下线" : "等待中的请求过多，被挤掉"}）。如仍需要结果，请重新发起。`);
+      },
       onLateReply: (peer, m) => {
         ev("late_reply", { peer, id: m.id });
         pi.sendMessage({ customType: "mesh-late-reply", content: `[mesh late-reply from:${peer} request:${m.id}] ${m.text}`, display: true, details: { origin: `agent:${peer}`, requestId: m.id, kind: "late-reply" } }, { deliverAs: "nextTurn" });
