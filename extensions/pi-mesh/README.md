@@ -27,6 +27,16 @@
 
 协议细节见 [protocol.ts](./protocol.ts)，设计决策见 [docs/adr](./docs/adr)。
 
+## 📦 安装
+
+它是 [pi-agent-kits](../../README.md) 里的一个扩展，可单独用：
+
+```bash
+pi install ~/Workspace/repos/JoeyAssistant/pi-agent-kits/extensions/pi-mesh   # 从克隆目录装这一个扩展
+```
+
+或者在 `~/.pi/agent/settings.json` 的 `packages` 里加上这个目录的路径。macOS 和 Linux 一样（纯 TypeScript，无平台依赖；只要求目录权限 0700 / 文件 0600，socket 路径别太长）。装好后任何 pi 会话（终端、pi-web）里都有 `peer_*` 四个工具和 `/mesh` 命令。
+
 ## 💬 Commands
 
 | 命令 | 作用 |

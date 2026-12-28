@@ -17,6 +17,16 @@ Install it and a pi process can `peer_ask` another pi process and get the reply,
 | **Queueing** | One peer run at a time per node; busy → bounded FIFO with a `queued · position N` receipt |
 | **Safety** | Peer-originated runs keep read-only tools by default (`read/grep/find/ls`), restored afterwards; hop ≤ 2; per-node rate and in-flight caps |
 
+## 📦 Install
+
+One extension of [pi-agent-kits](../../README.md), usable on its own:
+
+```bash
+pi install ~/repos/pi-agent-kits/extensions/pi-mesh   # just this one, from a clone
+```
+
+or add that directory to `packages` in `~/.pi/agent/settings.json`. Same on macOS and Linux (plain TypeScript; directories 0700, files 0600; keep the socket path short). Then every pi session — terminal or pi-web — has the four `peer_*` tools and `/mesh`.
+
 ## 💬 Commands
 
 `/mesh` (status) · `/mesh start [name]` · `/mesh stop` · `/mesh ask <peer> <text>` · `/mesh tell <peer> <text>` · `/mesh doctor`
