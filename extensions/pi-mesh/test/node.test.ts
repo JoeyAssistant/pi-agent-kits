@@ -17,6 +17,7 @@ function fakePi(opts: { cwd: string; flag?: string; settings?: unknown; mode?: s
   const flags = new Map<string, any>();
   const sent: Array<{ msg: any; opts: any }> = [];
   const notices: Array<[string, string | undefined]> = [];
+  const statuses: Array<[string, string | undefined]> = [];
   let activeTools = ["read", "bash", "edit", "write", "grep", "find", "ls", "peer_ask", "peer_tell", "peer_cancel", "peer_list"];
   const state = { idle: true, aborted: 0, branch: [] as any[] };
   /** Append a session entry, as pi does for every message. Ids are what `getLeafId()` hands out and what the run marker refers to. */
@@ -29,7 +30,7 @@ function fakePi(opts: { cwd: string; flag?: string; settings?: unknown; mode?: s
       getSessionFile: () => ("sessionFile" in opts ? opts.sessionFile : `/s/${opts.cwd.split("/").pop()}.jsonl`) ?? null,
       getSessionId: () => `id-${opts.cwd.split("/").pop()}`,
     },
-    ui: { notify: (m: string, k?: string) => notices.push([m, k]), setStatus: () => {} },
+    ui: { notify: (m: string, k?: string) => notices.push([m, k]), setStatus: (key: string, text?: string) => statuses.push([key, text]) },
   };
   const noop = () => {};
   const pi: any = {
@@ -57,7 +58,7 @@ function fakePi(opts: { cwd: string; flag?: string; settings?: unknown; mode?: s
     state.idle = true;
     await fire("agent_settled", { type: "agent_settled", aborted });
   };
-  return { pi, fire, tools, commands, flags, sent, notices, state, ctx, settleWith, push, get activeTools() { return activeTools; } };
+  return { pi, fire, tools, commands, flags, sent, notices, statuses, state, ctx, settleWith, push, get activeTools() { return activeTools; } };
 }
 
 const run = async (pi: ReturnType<typeof fakePi>, tool: string, args: Record<string, unknown>) => {
@@ -419,7 +420,8 @@ describe("extension entry (node.ts) with a fake pi", () => {
 
     const B = fakePi({ cwd: "/w/alpha", sessionFile: file }); // …the session is opened again, with no flag
     await B.fire("session_start", {});
-    expect(B.notices.some(([m]) => m.includes("节点「alpha」已上线"))).toBe(true);
+    expect(B.notices.some(([m]) => m.includes("节点「alpha」在线"))).toBe(true);
+    expect(B.statuses.at(-1)?.[1]).toContain("节点「alpha」在线"); // and in the status bar, where pi-web reads it
     expect(existsSync(nodePaths(home, "alpha").sock)).toBe(true);
     const status = B.sent.filter((s) => s.msg.customType === "mesh-status").at(-1);
     await mesh(B).handler("", B.ctx);
@@ -456,6 +458,7 @@ describe("extension entry (node.ts) with a fake pi", () => {
     await mesh(B).handler("start delta", B.ctx);
     const refusal = B.notices.pop()?.[0] ?? "";
     expect(refusal).toContain("已属于另一条会话");
+    expect(B.statuses.at(-1)?.[1]).toContain("已属于另一条会话"); // the reason a host can show
     expect(refusal).toContain("s-a.jsonl");
     expect(existsSync(join(home, "nodes", "delta.sock"))).toBe(true); // A's socket, untouched
     expect(Object.keys(JSON.parse(readFileSync(join(home, "registrations.json"), "utf8")))).toEqual([a]);
@@ -465,6 +468,7 @@ describe("extension entry (node.ts) with a fake pi", () => {
     await C.fire("session_start", {});
     await mesh(C).handler("start health", C.ctx);
     expect(C.notices.pop()?.[0]).toContain("还没有保存");
+    expect(C.statuses.at(-1)?.[1]).toContain("还没有保存");
   });
 
   it("a directory's settings are no node switch; a registration of a session whose file is gone is dropped", async () => {

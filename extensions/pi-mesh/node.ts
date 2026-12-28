@@ -70,6 +70,16 @@ export function registerMesh(pi: ExtensionAPI): void {
   const selfName = (): string => st.ctx ? nameFromCwd(st.ctx.cwd) : nameFromCwd(process.cwd());
   const modelLabel = (ctx: ExtensionContext | null): string | undefined => (ctx?.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined);
   const say = (ctx: ExtensionContext | null, msg: string, kind: "info" | "warning" | "error" = "info") => { try { ctx?.ui.notify(msg, kind); } catch { /* ignore */ } };
+  /** Status-bar key; hosts may key on it (pi-web reads it to show why a start was refused). */
+  const STATUS_KEY = "pi-mesh";
+  /**
+   * Say it, and leave it in the status bar too: a host (pi-web) shows that text where the person
+   * clicked, not only in a terminal notification they may never see. `undefined` clears.
+   */
+  const report = (ctx: ExtensionContext | null, msg: string | undefined, kind: "info" | "warning" | "error" = "info") => {
+    say(ctx, msg ?? "", kind);
+    try { ctx?.ui.setStatus(STATUS_KEY, msg); } catch { /* ignore */ }
+  };
 
   const leafId = (): string | null => (st.ctx ? st.ctx.sessionManager.getLeafId() : null);
   /** This session's file, or null before it has one (nothing to register by). */
@@ -153,7 +163,7 @@ export function registerMesh(pi: ExtensionAPI): void {
     ensureDir(paths.dir);
     if (await st.registry.isNameTaken(name)) {
       const holder = st.registry.get(name);
-      say(ctx, `⚠️ pi-mesh：节点名「${name}」已被 pid ${holder?.pid} 占用，本进程保持客户端模式。换名：/mesh start <新名>`, "warning");
+      report(ctx, `⚠️ pi-mesh：节点名「${name}」已被 pid ${holder?.pid} 占用，本会话保持客户端模式。换名：/mesh start <新名>`, "warning");
       ev("start_refused", { name, holder: holder?.pid });
       return false;
     }
@@ -164,11 +174,11 @@ export function registerMesh(pi: ExtensionAPI): void {
       verifyPeer: (n) => n !== name && !(st.registry?.get(n) && !pidAlive(st.registry.get(n)!.pid)),
     });
     try { await inbox.listen(); }
-    catch (e) { say(ctx, `⚠️ pi-mesh：监听 ${paths.sock} 失败：${String(e)}`, "error"); ev("listen_failed", { message: String(e) }); return false; }
+    catch (e) { report(ctx, `⚠️ pi-mesh：监听 ${paths.sock} 失败：${String(e)}`, "error"); ev("listen_failed", { message: String(e) }); return false; }
     st.inbox = inbox;
     st.nodeName = name;
     st.registry.write(makeRecord({ name, sock: paths.sock, cwd: ctx.cwd, model: modelLabel(ctx) }));
-    say(ctx, `🔌 pi-mesh 节点「${name}」已上线 · ${paths.sock}`);
+    report(ctx, `🔌 pi-mesh 节点「${name}」在线`);
     ev("node_up", { name, sock: paths.sock });
     return true;
   }
@@ -179,6 +189,7 @@ export function registerMesh(pi: ExtensionAPI): void {
     if (inbox) await inbox.close();
     if (st.nodeName && st.registry) st.registry.remove(st.nodeName);
     ev("node_down", { name: st.nodeName, reason });
+    if (reason === "stop") report(st.ctx, undefined); // a shutdown leaves the bar to the host
     st.nodeName = null;
     st.currentReq = null;
     endPeerRun();
@@ -364,23 +375,23 @@ export function registerMesh(pi: ExtensionAPI): void {
             // Register first: a name another session holds is refused before anything is started.
             const home = cfg.home;
             const registered = setRegistration(home, sessionFile(), name);
-            if (!registered.ok) return say(ctx, `⚠️ pi-mesh：${registered.reason}`, "warning");
+            if (!registered.ok) return report(ctx, `⚠️ pi-mesh：${registered.reason}`, "warning");
             st.runtimeOverride = { enabled: true, name };
             if (!(await startNode(ctx, name))) { // a live process holds the name (--mesh-name, another host)
               removeRegistration(home, sessionFile());
               st.runtimeOverride = null;
-              return;
+              return; // startNode reported why
             }
             st.registered = true;
             registerLiveness();
-            return say(ctx, `🔌 pi-mesh 节点「${name}」已上线；已记住这条会话，再次打开时自动上线。`);
+            return report(ctx, `🔌 pi-mesh 节点「${name}」在线 · 已记住这条会话`);
           }
           case "stop": {
             st.runtimeOverride = { enabled: false };
             const forgotten = removeRegistration(cfg.home, sessionFile());
             st.registered = false;
             unregisterLiveness();
-            if (!st.inbox) return say(ctx, forgotten ? "🔁 已取消这条会话的节点注册；它当前没有在线。" : "当前不是节点。");
+            if (!st.inbox) return report(ctx, forgotten ? "🔁 pi-mesh：已取消这条会话的节点注册；它当前没有在线" : "pi-mesh：当前不是节点");
             await stopNode("stop");
             return say(ctx, `🔁 pi-mesh 节点已下线，回到客户端模式${forgotten ? "，并不再自动上线" : ""}。`);
           }
