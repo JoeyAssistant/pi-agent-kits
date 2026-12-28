@@ -1,7 +1,7 @@
 """review.py — file-browser 的「文档评审」：存储 + 页面壳。
 
 客户端逻辑在 static/review.js，样式在 static/review.css，Markdown 渲染用 static/marked.min.js（vendored, MIT）。
-评论落盘到 ~/.local/state/file-browser/reviews/<文件路径>.jsonl，不进被浏览的仓；指挥官直接读 jsonl，
+评论落盘到 ~/.local/state/file-browser/reviews/<文件路径>.jsonl，不进被浏览的仓；调用方直接读 jsonl，
 或通过 HTTP：GET /api/reviews?file=… · POST /api/reviews {action: add|delete|update}。状态取值：
 open → applied / answered / wontfix（由处理方改，页面刷新即见）。
 """
