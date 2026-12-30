@@ -26,6 +26,7 @@ ln -sf /path/to/pi-agent-kits/APPEND_SYSTEM.md ~/.pi/agent/APPEND_SYSTEM.md
 | `skills/prompt-writer/` | skill | Collaboration workflow for writing anything an LLM reads — prompts, skills, project docs. Align on topic / audience / purpose first, fix the section outline, then write section by section with self-checks; term consistency is enforced on every pass. |
 | `skills/browser/` | skill | Operate a **headed** browser on the user's behalf — discuss a UI by pointing at it, click through a flow, open pages for the user to read. Detects a desktop session, opens Chrome locally or hands the user two commands (Chrome with a debug port + reverse SSH tunnel) when the agent runs headless; `show --annotate` lets the user draw boxes on the live page. Requires `playwright-cli` and its skill. |
 | `prompts/cn.md` | `/cn` | Ask the model to think and respond in Simplified Chinese. Sent as a user message, which works where a system-prompt instruction does not. |
+| `prompts/behave.md` | `/behave` | Snap the agent back when it drifts from its rules mid-session. A fresh user message re-reads the system prompt's working principles and re-establishes them as top priority over task inertia; drifts must be named and corrected before work continues. |
 | `APPEND_SYSTEM.md` | (manual) | Appended to the default system prompt as `<addendum>`: the `<mindset>` section — standards, accountability, exploration, asking before deciding. |
 
 ## Third-party packages
