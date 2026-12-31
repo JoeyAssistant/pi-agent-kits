@@ -21,7 +21,7 @@ export interface QuotaGuardSettings {
   rules?: Array<Partial<SwitchRule>>;
 }
 
-/** Bob's policy (2026-12-24): when the GLM *weekly* limit has ≤20% left, switch to MiniMax-M4. */
+/** The user's policy (2026-12-24): when the GLM *weekly* limit has ≤20% left, switch to MiniMax-M4. */
 export const DEFAULT_RULES: readonly SwitchRule[] = [
   { provider: "zai-coding-cn", limit: "weekly", threshold: 20, switchTo: { provider: "minimax-cn", model: "MiniMax-M4" } },
 ];

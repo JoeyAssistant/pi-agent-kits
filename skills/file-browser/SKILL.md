@@ -23,7 +23,7 @@ description: Browse a directory or code repo in a LAN browser with files rendere
 
 ## 文档评审模式（打开 .md 自动进入）
 
-打开任何 `.md` 得到「渲染后正文 + 右侧评论栏」，给 Bob review 文档用：
+打开任何 `.md` 得到「渲染后正文 + 右侧评论栏」，给用户 review 文档用：
 
 - **加评论**：拖选正文一段文字 → 松开后点浮动「评论」；或点段落右侧的 `+` 评论整段。类型三选一：疑问 / 改法 / 删除
 - **侧栏**：列出全部评论（待处理 / 已处理 / 全部），点卡片正文滚动定位并高亮；待处理的可删除

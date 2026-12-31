@@ -52,7 +52,7 @@ describe("policy", () => {
     expect(minRemaining([])).toBeNull();
   });
 
-  it("defaults to Bob's policy: GLM weekly ≤ 20% → MiniMax-M4", () => {
+  it("defaults to the standard policy: GLM weekly ≤ 20% → MiniMax-M4", () => {
     expect(DEFAULT_RULES).toEqual([{ provider: "zai-coding-cn", limit: "weekly", threshold: 20, switchTo: { provider: "minimax-cn", model: "MiniMax-M4" } }]);
     expect(resolveRules(readSettings(null))).toEqual(DEFAULT_RULES);
     expect(resolveRules(readSettings({ rules: "nope" }))).toEqual(DEFAULT_RULES);
@@ -100,7 +100,7 @@ describe("quota I/O", () => {
   it("reads the key from env first, then from auth.json; never throws", () => {
     writeFileSync(`${dir}/auth.json`, JSON.stringify({ "zai-coding-cn": { type: "api_key", key: "file-key" }, "minimax-cn": { type: "api_key", key: "mm-key" } }));
     expect(loadApiKey("ZHIPU_API_KEY", "zai-coding-cn", { PI_CODING_AGENT_DIR: dir })).toBe("file-key");
-    expect(loadApiKey("ZHIPU_API_KEY", "zai-coding-cn", { PI_CODING_AGENT_DIR: dir, ZHIPU_API_KEY: "env-key" })).toBe("env-key");
+    expect(loadApiKey("ZHIPU_API_KEY", "zai-coding-cn", { PI_CODING_AGENT_DIR: dir, ZHIPU_API_KEY: "env-key" })).toBe("env-key"); // privacy-guard: allow
     expect(loadApiKey("MINIMAX_API_KEY", "minimax-cn", { PI_CODING_AGENT_DIR: dir })).toBe("mm-key");
     writeFileSync(`${dir}/auth.json`, "not json");
     expect(loadApiKey("ZHIPU_API_KEY", "zai-coding-cn", { PI_CODING_AGENT_DIR: dir })).toBeUndefined();

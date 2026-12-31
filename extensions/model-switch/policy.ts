@@ -9,7 +9,7 @@ export interface ModelSwitchSettings {
   confirm?: string[];
 }
 
-/** Models Bob listed on 2026-12-24 (the `/model` catalog). Used only as documentation and the default allowlist. */
+/** Models the user listed on 2026-12-24 (the `/model` catalog). Used only as documentation and the default allowlist. */
 export const DEFAULT_ALLOW: readonly string[] = [
   "zai-coding-cn/glm-5.4", "zai-coding-cn/glm-5.3", "zai-coding-cn/glm-5.3-flash",
   "minimax-cn/DeepSeek-Flash", "minimax-cn/MiniMax-M2.7", "minimax-cn/MiniMax-M2.7-highspeed",
