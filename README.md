@@ -23,6 +23,9 @@ ln -sf /path/to/pi-agent-kits/APPEND_SYSTEM.md ~/.pi/agent/APPEND_SYSTEM.md
 | `extensions/bg/` | `bg` tool | Run long shell commands in the background. Returns at once with a task id; when the command finishes, the result is injected into the session and the agent is woken to report it. `action: start / status / kill`. |
 | `extensions/trace/` | `/trace` command | Local viewer for every LLM call, tool call, timing and token usage of a session. Recording is off by default and per pi instance: `/trace on` records this instance, subagents included (each gets its own trace, nested under its parent; in-process subagents need one settings entry). `/trace` opens the viewer — a separate process, `/trace start\|stop\|restart`; `/trace show` prints the URL. A live session's page has a message bar that sends text to that pi instance while it is idle. |
 | `extensions/session-title/` | auto, `/title` | Names the session automatically after its 6th user turn, from the conversation so far, so `/resume` shows what a session is about instead of its first message. `/title` names it now; `/title <name>` sets one by hand. |
+| `skills/codebase-walkthrough/` | skill | Read an unfamiliar repo and get the user up to speed fast — core features, key techniques, main flows — driven by the user's questions. |
+| `skills/issue-report/` | skill | Record a problem worth keeping — unexpected behaviour, defect, need, improvement — in `issues/` by a fixed template; solved ones move to `issues/fixed/`. |
+| `skills/privacy-guard/` | skill | Run before anything reaches a public repo: a script check for patterns and a reading check for meaning; push only when clean. |
 | `skills/prompt-writer/` | skill | Collaboration workflow for writing anything an LLM reads — prompts, skills, project docs. Align on topic / audience / purpose first, fix the section outline, then write section by section with self-checks; term consistency is enforced on every pass. |
 | `skills/browser/` | skill | Operate a **headed** browser on the user's behalf — discuss a UI by pointing at it, click through a flow, open pages for the user to read. Detects a desktop session, opens Chrome locally or hands the user two commands (Chrome with a debug port + reverse SSH tunnel) when the agent runs headless; `show --annotate` lets the user draw boxes on the live page. Requires `playwright-cli` and its skill. |
 | `skills/okr/` | skill | Discuss, design, break down and follow up OKRs — write O and KRs by the standard, split each KR into per-Agent sub-KRs, run the weekly check-in and the quarterly grading. Rules live in `references/`; every rule cites its source. |
@@ -75,7 +78,10 @@ pi-agent-kits/
 │   ├── session-title/index.ts
 │   └── trace/             # index.ts (recorder), server.mjs (viewer), viewer.html, README.md
 ├── skills/
+│   ├── codebase-walkthrough/SKILL.md
+│   ├── issue-report/SKILL.md
 │   ├── okr/              # SKILL.md + references/ (write / break down / follow up)
+│   ├── privacy-guard/    # SKILL.md + scripts/check.py (pattern check + selftest)
 │   └── prompt-writer/SKILL.md
 └── prompts/cn.md
 ```
