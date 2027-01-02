@@ -276,7 +276,7 @@ export default function (pi: ExtensionAPI) {
 
   pi.on("model_select", (_e, ctx) => write({ t: "model", model: modelStr(ctx) }));
 
-  // /name, /title, or an extension calling setSessionName(): keep the viewer header and session list in sync
+  // /name or an extension calling setSessionName(): keep the viewer header and session list in sync
   pi.on("session_info_changed", (e) => write({ t: "name", name: e.name ?? null }));
 
   // ---------- /trace ----------

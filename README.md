@@ -23,7 +23,6 @@ ln -sf /path/to/pi-agent-kits/APPEND_SYSTEM.md ~/.pi/agent/APPEND_SYSTEM.md
 | `extensions/bg/` | `bg` tool | Run long shell commands in the background. Returns at once with a task id; when the command finishes, the result is injected into the session and the agent is woken to report it. `action: start / status / kill`. |
 | `extensions/trace/` | `/trace` command | Local viewer for every LLM call, tool call, timing and token usage of a session. Recording is off by default and per pi instance: `/trace on` records this instance, subagents included (each gets its own trace, nested under its parent; in-process subagents need one settings entry). `/trace` opens the viewer — a separate process, `/trace start\|stop\|restart`; `/trace show` prints the URL. A live session's page has a message bar that sends text to that pi instance while it is idle. |
 | `extensions/pi-spawn/` | `spawn` tool | Copy the current session into a clone that comes up as a pi-mesh node with the full context; drive it afterwards with `peer_ask` / `peer_tell`. pi-web starts it through its mesh route, so the clone shows in the sidebar and can be talked to. |
-| `extensions/session-title/` | auto, `/title` | Names the session automatically after its 6th user turn, from the conversation so far, so `/resume` shows what a session is about instead of its first message. `/title` names it now; `/title <name>` sets one by hand. |
 | `skills/codebase-walkthrough/` | skill | Read an unfamiliar repo and get the user up to speed fast — core features, key techniques, main flows — driven by the user's questions. |
 | `skills/issue-report/` | skill | Record a problem worth keeping — unexpected behaviour, defect, need, improvement — in `issues/` by a fixed template; solved ones move to `issues/fixed/`. |
 | `skills/privacy-guard/` | skill | Run before anything reaches a public repo: a script check for patterns and a reading check for meaning; push only when clean. |
@@ -42,13 +41,6 @@ ln -sf /path/to/pi-agent-kits/APPEND_SYSTEM.md ~/.pi/agent/APPEND_SYSTEM.md
 
 Binding the rule to the tool keeps them in sync: no rule without the tool, no tool without the rule. It also states the decision point (`before each tool call`) rather than the desired state, which is what makes the model actually run the check.
 
-## session-title details
-
-- The name is written once, after the 6th user turn has settled, and never changed automatically afterwards. `/name` and `/title <name>` still override it.
-- It comes from one side-channel model call that reads user messages, assistant text and tool calls so far (head and tail of the transcript). Nothing is added to the conversation; you only see a `Session titled: …` notification.
-- Sessions resumed without a name get one after their next settled turn.
-- Env: `PI_SESSION_TITLE=0` disables it, `PI_SESSION_TITLE_TURNS=N` changes the threshold, `PI_SESSION_TITLE_MODEL=provider/model` picks a cheaper model for the call (default: the session's model).
-
 ## bg details
 
 - Tasks are detached processes; killing targets the whole process group (SIGTERM, SIGKILL after 5 s).
@@ -66,7 +58,6 @@ pi-agent-kits/
 ├── APPEND_SYSTEM.md
 ├── extensions/
 │   ├── bg/index.ts
-│   ├── session-title/index.ts
 │   ├── pi-spawn/          # index.ts + spawn.ts + README.md
 │   └── trace/             # index.ts (recorder), server.mjs (viewer), viewer.html, README.md
 ├── skills/

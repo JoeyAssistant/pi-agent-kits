@@ -18,7 +18,6 @@
     "extensions": [
       "./extensions/bg/index.ts",
       "./extensions/trace/index.ts",
-      "./extensions/session-title/index.ts",
       "./extensions/pi-mesh/index.ts",
       "./extensions/quota-guard/index.ts",
       "./extensions/model-switch/index.ts",
