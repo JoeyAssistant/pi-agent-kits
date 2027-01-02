@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { createServer, type Server } from "node:net";
 import { Registry, makeRecord, probeSocket, sessionLabel } from "../registry.js";
 import { ensureDir, nodePaths } from "../config.js";
@@ -57,10 +58,12 @@ describe("Registry", () => {
     reg.write(makeRecord({ name: "crashed", sock: stale, cwd: "/", sessionFile: null }));
     reg.write(makeRecord({ name: "gone", sock: nodePaths(home, "gone").sock, cwd: "/", sessionFile: null }));
     require("node:fs").writeFileSync(nodePaths(home, "old").record, JSON.stringify({ name: "old", pid: 1, sock: "/tmp/old.sock" }));
+    writeFileSync(join(home, "nodes", "long-gone.token"), ""); // left by a node that ran the token protocol and never came back
     expect((await reg.gc()).sort()).toEqual(["crashed", "gone"]);
     expect(reg.get("live")).toBeDefined();
     expect(reg.get("crashed")).toBeUndefined();
     expect(existsSync(nodePaths(home, "old").record)).toBe(false); // a record in an older format is removed, not left behind
+    expect(existsSync(join(home, "nodes", "long-gone.token"))).toBe(false); // and so is a token file of a node that never restarts
   });
 
   it("a name is taken exactly when something answers on its socket", async () => {

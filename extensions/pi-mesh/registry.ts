@@ -102,15 +102,20 @@ export class Registry {
     try { return this.decode(readFileSync(p, "utf8")); } catch { return undefined; }
   }
 
-  private files(): string[] {
+  private files(ext: ".json" | ".token"): string[] {
     const dir = nodePaths(this.home, "_").dir;
     if (!existsSync(dir)) return [];
-    return readdirSync(dir).filter((f) => f.endsWith(".json")).map((f) => `${dir}/${f}`);
+    return readdirSync(dir).filter((f) => f.endsWith(ext)).map((f) => `${dir}/${f}`);
+  }
+
+  /** Token files belong to nodes older than the tokenless protocol; nothing writes or reads them now. */
+  private sweepTokens(): void {
+    for (const f of this.files(".token")) { try { rmSync(f, { force: true }); } catch { /* ignore */ } }
   }
 
   readAll(): NodeRecord[] {
     const out: NodeRecord[] = [];
-    for (const f of this.files()) {
+    for (const f of this.files(".json")) {
       try { const r = this.decode(readFileSync(f, "utf8")); if (r) out.push(r); } catch { /* skip */ }
     }
     return out;
@@ -122,13 +127,14 @@ export class Registry {
    */
   async gc(): Promise<string[]> {
     const removed: string[] = [];
-    for (const f of this.files()) {
+    for (const f of this.files(".json")) {
       let r: NodeRecord | undefined;
       try { r = this.decode(readFileSync(f, "utf8")); } catch { r = undefined; }
       if (!r) { try { rmSync(f, { force: true }); } catch { /* ignore */ } continue; }
       const probe = await probeSocket(r.sock, 300);
       if (probe === "refused" || probe === "missing") { this.remove(r.name); removed.push(r.name); }
     }
+    this.sweepTokens();
     if (removed.length) this.dbg("registry_gc", { removed });
     return removed;
   }
