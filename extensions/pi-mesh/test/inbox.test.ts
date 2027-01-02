@@ -99,6 +99,22 @@ describe("Inbox", () => {
     expect(inbox.stats().queue).toBe(0);
   });
 
+  it("a queued tell still runs after the requester closes its socket on the queued receipt", async () => {
+    // What the real client does (client.ts tellPeer: finally { conn.close() }): the socket is gone before the tell is admitted.
+    const c1 = await client(); const c2 = await client();
+    ask(c1, "a1"); await c1.next((m) => m.type === "receipt");
+    tell(c2, "t1", "beta");
+    expect(await c2.next((m) => m.type === "receipt")).toMatchObject({ id: "t1", disposition: "queued", position: 1 });
+    c2.close();
+    await sleep(20);
+    settle("one");
+    expect(await c1.next((m) => m.type === "reply")).toMatchObject({ id: "a1" });
+    await waitFor(() => ctl.tells.length === 1);
+    expect(ctl.tells[0]).toMatchObject({ id: "t1", from: "beta", text: "note" });
+    expect(events).toContain("tell_started");
+    expect(inbox.stats().queue).toBe(0);
+  });
+
   it("a non-peer run settling while an ask is still pending inside the host is ignored (no misattributed reply)", async () => {
     const c = await client();
     ask(c, "a1"); await c.next((m) => m.type === "receipt");

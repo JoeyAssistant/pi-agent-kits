@@ -13,6 +13,7 @@ All notable changes to this project are documented here. The format is based on 
 - Registrations of sessions whose file is gone are dropped at the next start.
 
 ### Fixed
+- A tell queued behind a busy node is no longer dropped: the requester closes its socket once it has the "queued" receipt, and the inbox used to discard queued entries of a closed connection, so the tell never ran. Tells now outlive their connection; only asks (whose reply needs it) are dropped with it.
 - A late reply (the answer to a timed-out `peer_ask`) is now handled automatically: an idle node starts a run for it, a busy node handles it when the current run ends. Previously it waited for the next user message.
 
 ## [0.1.0] - 2026-12-24

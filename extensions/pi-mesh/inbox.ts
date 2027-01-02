@@ -211,12 +211,12 @@ export class Inbox {
     if (n) this.o.log("queue_failed", { reason: "stopping", n });
   }
 
-  /** Admit queued entries while idle, FIFO. Requesters that vanished are skipped. */
+  /** Admit queued entries while idle, FIFO. Ask requesters that vanished are skipped; a tell runs regardless — the requester closes its socket as soon as it has the "queued" receipt. */
   private drain(): void {
     if (this.stopping) return;
     while (this.queue.length && !this.current && this.o.controller.isIdle()) {
       const entry = this.queue.shift()!;
-      if (entry.req.sock.destroyed) { if (entry.kind === "ask") this.decr(entry.req.ident); continue; }
+      if (entry.kind === "ask" && entry.req.sock.destroyed) { this.decr(entry.req.ident); continue; }
       if (entry.kind === "ask") {
         this.send(entry.req.sock, { type: "receipt", id: entry.req.id, disposition: "started" });
         this.startCurrent(entry.req);
@@ -263,7 +263,8 @@ export class Inbox {
     const cleanup = () => {
       clearTimeout(conn.firstLineTimer); clearTimeout(conn.idleTimer);
       this.conns.delete(sock);
-      this.queue = this.queue.filter((e) => { if (e.req.sock === sock) { if (e.kind === "ask") this.decr(e.req.ident); return false; } return true; });
+      // Only asks go with their connection (the reply needs it); queued tells outlive it.
+      this.queue = this.queue.filter((e) => { if (e.req.sock === sock && e.kind === "ask") { this.decr(e.req.ident); return false; } return true; });
     };
     sock.on("close", cleanup);
     sock.on("error", cleanup);
