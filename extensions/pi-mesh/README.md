@@ -17,7 +17,7 @@
 | 部件 | 做法 |
 |---|---|
 | **身份** | 归会话：`/mesh start <名>` 把**这条会话**记进 `registrations.json`，它再被打开（终端 resume、pi-web 重启）就自己上线；`--mesh-name <名>` 仅供单次显式指定。默认**客户端模式**（只能发、不被问） |
-| **发现** | 文件注册表 `~/.pi/agent/mesh/nodes/<名>.json`（0600，原子写）；读时试连 socket 判活；死 pid 自动 GC |
+| **发现** | 文件注册表 `~/.pi/agent/mesh/nodes/<名>.json`（0600，原子写），记录所属会话而非 pid——pi-web 里所有会话同在一个进程，pid 分辨不了节点；判活只看一件事：socket 能否连上；连不上的记录自动 GC |
 | **收件箱** | Unix socket `nodes/<名>.sock`（0600），JSON Lines 协议，首行必须 `auth` |
 | **发件箱** | `peer_ask` / `peer_tell` / `peer_cancel` / `peer_list` 四个工具 |
 | **注入** | 对方的提问以 custom message 进入本节点：`[mesh from:hub] 问题`，LLM 看到"同事来信"系统提示 |
@@ -41,7 +41,7 @@ pi install ~/Workspace/repos/JoeyAssistant/pi-agent-kits/extensions/pi-mesh   # 
 
 | 命令 | 作用 |
 |---|---|
-| `/mesh` 或 `/mesh status` | 本机模式 + 节点列表（在线 / 忙闲 / 排队 / pid） |
+| `/mesh` 或 `/mesh status` | 本机模式 + 节点列表（在线 / 忙闲 / 排队 / 会话） |
 | `/mesh start [名]` | 以节点身份上线并**记住这条会话**（名字默认取 cwd）；一个名字只属于一条会话 |
 | `/mesh stop` | 下线并取消注册，回到客户端模式 |
 | `/mesh ask <节点> <问题>` | 从终端直接问一个节点 |
@@ -65,7 +65,7 @@ pi --mode rpc --continue -e pi-feishu-handoff --mesh-name alpha
 
 | 工具 | 返回 |
 |---|---|
-| `peer_list()` | 节点表：名字 · 在线 · 空闲/忙碌 · 排队 · pid · 版本 |
+| `peer_list()` | 节点表：名字 · 在线 · 空闲/忙碌 · 排队 · 会话 · 能力 |
 | `peer_ask(peer, text, waitSec=120)` | 对方的回复文本；忙则排队；超时返回 `request_id`，晚到的回复以 `[mesh late-reply]` 到达后自动处理 |
 | `peer_tell(peer, text)` | `已送达 <peer>（对方空闲，已开始处理 / 对方忙碌，已排队）` |
 | `peer_cancel(peer, request_id)` | 排队中的移除，运行中的中止 |

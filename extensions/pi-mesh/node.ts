@@ -20,7 +20,7 @@ import { hintFor, MeshError, type ErrorCode } from "./errors.js";
 import { Inbox, type InboxController, type InboxRequest, type TellRequest } from "./inbox.js";
 import { MeshLogger } from "./log.js";
 import { CAPS, CUSTOM_TYPE } from "./protocol.js";
-import { makeRecord, pidAlive, Registry } from "./registry.js";
+import { makeRecord, probeSocket, Registry, sessionLabel } from "./registry.js";
 import { pruneRegistrations, registrationFor, removeRegistration, setRegistration } from "./registrations.js";
 
 type EvLog = (ev: string, data?: Record<string, unknown>) => void;
@@ -145,7 +145,7 @@ export function registerMesh(pi: ExtensionAPI): void {
       } catch (e) { endPeerRun(); throw e; }
     },
     abortCurrent() { if (!st.ctx) return false; st.ctx.abort(); return true; },
-    info: () => ({ model: modelLabel(st.ctx), cwd: st.ctx?.cwd ?? process.cwd() }),
+    info: () => ({ model: modelLabel(st.ctx), cwd: st.ctx?.cwd ?? process.cwd(), session: sessionFile() }),
   });
 
   /** A tell-triggered run counts hops too: without this, A→tell B→B ask C→C tell A… resets hop to 0 at every tell. */
@@ -168,22 +168,27 @@ export function registerMesh(pi: ExtensionAPI): void {
     ensureDir(paths.dir);
     if (await st.registry.isNameTaken(name)) {
       const holder = st.registry.get(name);
-      if (!quiet) report(ctx, `⚠️ pi-mesh：节点名「${name}」已被 pid ${holder?.pid} 占用，本会话保持客户端模式。换名：/mesh start <新名>`, "warning");
-      ev("start_refused", { name, holder: holder?.pid });
+      if (!quiet) report(ctx, `⚠️ pi-mesh：节点名「${name}」已被占用（会话 ${sessionLabel(holder?.sessionFile)}），本会话保持客户端模式。换名：/mesh start <新名>`, "warning");
+      ev("start_refused", { name, holder: holder?.sessionFile ?? null });
       return false;
     }
     // A node started before tokens were dropped left a token file beside its socket; nothing reads it now.
     try { rmSync(join(paths.dir, `${name}.token`), { force: true }); } catch { /* best effort */ }
     const inbox = new Inbox({
       sock: paths.sock, name, limits: cfg.limits, log: ev, controller: controller(),
-      // A name claimed at auth is what the inbox pins `from` to: never this node's own, never a record whose process is gone.
-      verifyPeer: (n) => n !== name && !(st.registry?.get(n) && !pidAlive(st.registry.get(n)!.pid)),
+      // A name claimed at auth is what the inbox pins `from` to: never this node's own, and never a record whose node is gone.
+      // A name without a record (a client-mode session's) is fine — there is no node to impersonate.
+      verifyPeer: async (n) => {
+        if (n === name) return false;
+        const rec = st.registry?.get(n);
+        return !rec || (await probeSocket(rec.sock, 300)) === "connected";
+      },
     });
     try { await inbox.listen(); }
     catch (e) { report(ctx, `⚠️ pi-mesh：监听 ${paths.sock} 失败：${String(e)}`, "error"); ev("listen_failed", { message: String(e) }); return false; }
     st.inbox = inbox;
     st.nodeName = name;
-    st.registry.write(makeRecord({ name, sock: paths.sock, cwd: ctx.cwd, model: modelLabel(ctx) }));
+    st.registry.write(makeRecord({ name, sock: paths.sock, cwd: ctx.cwd, model: modelLabel(ctx), sessionFile: sessionFile() }));
     report(ctx, `🔌 pi-mesh 节点「${name}」在线`);
     ev("node_up", { name, sock: paths.sock });
     return true;
@@ -301,7 +306,7 @@ export function registerMesh(pi: ExtensionAPI): void {
       if (!p.online) return `  ${p.name}  离线  ${p.error ?? ""}`;
       const s = p.status;
       const busy = s ? (s.idle ? "空闲" : (s.queue ? `忙碌 · 排队 ${s.queue}` : "忙碌")) : "?";
-      return `  ${p.name}  在线  ${busy}  pid ${p.record.pid}  caps ${(s?.caps ?? p.record.caps).join("/")}${p.record.cwd ? `  ${p.record.cwd}` : ""}`;
+      return `  ${p.name}  在线  ${busy}  session ${sessionLabel(s?.session ?? p.record.sessionFile)}  caps ${(s?.caps ?? p.record.caps).join("/")}${p.record.cwd ? `  ${p.record.cwd}` : ""}`;
     });
     return `pi-mesh 节点（${peers.length}）：\n${lines.join("\n")}`;
   };

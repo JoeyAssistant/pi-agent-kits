@@ -34,7 +34,7 @@ export interface InboxController {
   startTell(req: TellRequest): void;
   /** Abort the current run. Returns true if a run was aborted. */
   abortCurrent(): boolean;
-  info(): { model?: string; cwd: string };
+  info(): { model?: string; cwd: string; session?: string | null };
 }
 
 export interface SettleOutcome { peerRun: boolean; text: string; aborted: boolean }
@@ -46,7 +46,8 @@ export interface InboxOptions {
   controller: InboxController;
   log: (ev: string, data?: Record<string, unknown>) => void;
   /** Optional check of a name claimed at auth (e.g. it must not be this node's own name or a dead record's). */
-  verifyPeer?: (name: string) => boolean;
+  /** May probe: resolves to whether a connection may claim `name`. */
+  verifyPeer?: (name: string) => boolean | Promise<boolean>;
 }
 
 interface Conn {
@@ -54,6 +55,8 @@ interface Conn {
   id: number;
   parser: FrameParser;
   authed: boolean;
+  /** The auth line is in and the name is being checked; later lines wait. */
+  authPending?: boolean;
   /** Name proven at auth time; undefined for a legacy client that sent none. Never set from a message's `from`. */
   peer?: string;
   /** Ask ids this connection is waiting on (running or queued). Keeps the socket alive past idle. */
@@ -307,22 +310,32 @@ export class Inbox {
       return;
     }
     const msg = parsed.msg;
+    if (conn.authPending) return; // the auth line's name is being probed; a well-behaved client waits for hello anyway
     if (!conn.authed) {
       if (msg.type !== "auth") { this.fail(conn.sock, "handshake", undefined, "first message must be auth"); conn.sock.end(); return; }
-      if (msg.name !== undefined) {
-        // The name is what later `from` fields are pinned to; refuse our own name and anything the host says is not a live peer.
-        if (msg.name === this.o.name || (this.o.verifyPeer && !this.o.verifyPeer(msg.name))) {
-          this.o.log("auth_name_rejected", { name: msg.name });
+      const name = msg.name;
+      conn.authPending = true;
+      // The name is what later `from` fields are pinned to: refuse our own, and let the host say which names a live peer may hold.
+      const accepted = async (): Promise<boolean> => name === undefined ? true : name !== this.o.name && (this.o.verifyPeer ? await this.o.verifyPeer(name) : true);
+      accepted().then((ok) => {
+        conn.authPending = false;
+        if (conn.sock.destroyed) return;
+        if (!ok) {
+          this.o.log("auth_name_rejected", { name });
           this.fail(conn.sock, "handshake", undefined, "auth name is not an acceptable peer name");
           conn.sock.end();
           return;
         }
-        conn.peer = msg.name;
-      }
-      conn.authed = true;
-      clearTimeout(conn.firstLineTimer);
-      this.send(conn.sock, { type: "hello", name: this.o.name, caps: [...CAPS] });
-      this.touchIdle(conn);
+        if (name !== undefined) conn.peer = name;
+        conn.authed = true;
+        clearTimeout(conn.firstLineTimer);
+        this.send(conn.sock, { type: "hello", name: this.o.name, caps: [...CAPS] });
+        this.touchIdle(conn);
+      }, (e) => {
+        conn.authPending = false;
+        this.fail(conn.sock, "internal", undefined, String(e));
+        conn.sock.end();
+      });
       return;
     }
     this.touchIdle(conn);
@@ -440,6 +453,6 @@ export class Inbox {
 
   private onStatus(conn: Conn): void {
     const info = this.o.controller.info();
-    this.send(conn.sock, { type: "status", name: this.o.name, idle: this.idle(), busy: this.busy, queue: this.queue.length, caps: [...CAPS], pid: process.pid, ...(info.model ? { model: info.model } : {}) } as OutboundMsg);
+    this.send(conn.sock, { type: "status", name: this.o.name, idle: this.idle(), busy: this.busy, queue: this.queue.length, caps: [...CAPS], session: info.session ?? null, ...(info.model ? { model: info.model } : {}) } as OutboundMsg);
   }
 }

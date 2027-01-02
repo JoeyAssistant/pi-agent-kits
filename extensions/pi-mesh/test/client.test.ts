@@ -28,7 +28,7 @@ describe("client ↔ inbox integration", () => {
     const p = nodePaths(home, "alpha");
     inbox = new Inbox({ sock: p.sock, name: "alpha", limits, controller: ctl, log: () => {} });
     await inbox.listen();
-    registry.write(makeRecord({ name: "alpha", sock: p.sock, cwd: "/fin" }));
+    registry.write(makeRecord({ name: "alpha", sock: p.sock, cwd: "/fin", sessionFile: null }));
     dir = new PeerDirectory({ registry, limits, selfName: "hub", log: () => {}, onLateReply: (peer, m) => late.push({ peer, text: m.text }) });
   });
   afterEach(async () => { dir.closeAll(); await inbox.close(); cleanup(home); });
@@ -113,7 +113,7 @@ describe("client ↔ inbox integration", () => {
 
   it("askPeer: unknown peer / offline peer fail fast with codes", async () => {
     expect(await askPeer(dir, "ghost", "x")).toMatchObject({ status: "error", code: "unknown_peer" });
-    registry.write(makeRecord({ name: "offline", sock: nodePaths(home, "offline").sock, cwd: "/" }));
+    registry.write(makeRecord({ name: "offline", sock: nodePaths(home, "offline").sock, cwd: "/", sessionFile: null }));
     expect(await askPeer(dir, "offline", "x")).toMatchObject({ status: "error", code: "offline" });
   });
 
@@ -133,11 +133,11 @@ describe("client ↔ inbox integration", () => {
     expect(await cancelPeer(dir, "alpha", "nope")).toMatchObject({ status: "not_found" });
   });
 
-  it("PeerDirectory.list reports online peers with status and offline peers with a hint", async () => {
-    registry.write(makeRecord({ name: "ghost", sock: nodePaths(home, "ghost").sock, cwd: "/" }));
+  it("PeerDirectory.list reports online peers with status; a record nobody answers on is dropped, not listed as offline", async () => {
+    registry.write(makeRecord({ name: "ghost", sock: nodePaths(home, "ghost").sock, cwd: "/", sessionFile: null }));
     const peers: PeerInfo[] = await dir.list("hub");
     expect(peers.find((p) => p.name === "alpha")).toMatchObject({ online: true, status: { idle: true, name: "alpha" } });
-    expect(peers.find((p) => p.name === "ghost")).toMatchObject({ online: false });
+    expect(peers.find((p) => p.name === "ghost")).toBeUndefined();
   });
 
   it("PeerConnection: server closing mid-handshake → offline; no retry storms", async () => {

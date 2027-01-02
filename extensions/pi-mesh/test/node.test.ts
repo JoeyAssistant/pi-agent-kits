@@ -93,7 +93,7 @@ describe("extension entry (node.ts) with a fake pi", () => {
     expect(existsSync(p.record)).toBe(true);
     const c = await rawClient(p.sock);
     c.send({ type: "status" });
-    expect(await c.next((m) => m.type === "status")).toMatchObject({ name: "alpha", idle: true, pid: process.pid });
+    expect(await c.next((m) => m.type === "status")).toMatchObject({ name: "alpha", idle: true, session: "/s/alpha.jsonl" });
     c.close();
     await B.fire("session_shutdown");
     expect(existsSync(p.record)).toBe(false);
@@ -372,7 +372,7 @@ describe("extension entry (node.ts) with a fake pi", () => {
     expect(A.sent.at(-1)!.msg.content).toContain("问 alpha：房贷余额？");
   });
 
-  it("regression (#5): a node refuses an auth that claims its own name or a dead node's name", async () => {
+  it("regression (#5): a node refuses an auth that claims its own name or a dead node's name; a live node's or a client's is fine", async () => {
     const B = fakePi({ cwd: "/w/alpha", flag: "alpha" });
     await B.fire("session_start");
     const p = nodePaths(home, "alpha");
@@ -385,10 +385,13 @@ describe("extension entry (node.ts) with a fake pi", () => {
       return m;
     };
     // a record left behind by a process that is gone: nobody may speak for it
-    writeFileSync(nodePaths(home, "ghost").record, JSON.stringify({ name: "ghost", instanceId: "x", pid: 999_999, startedAt: new Date().toISOString(), sock: nodePaths(home, "ghost").sock, cwd: "/gone", protocolVersion: 1, caps: [] }));
+    writeFileSync(nodePaths(home, "ghost").record, JSON.stringify({ name: "ghost", instanceId: "x", sessionFile: null, startedAt: new Date().toISOString(), sock: nodePaths(home, "ghost").sock, cwd: "/gone", protocolVersion: 1, caps: [] }));
     expect(await authAs("alpha")).toMatchObject({ type: "error", code: "handshake" }); // its own name
     expect(await authAs("ghost")).toMatchObject({ type: "error", code: "handshake" }); // a dead node's name
     expect(await authAs("hub")).toMatchObject({ type: "hello", name: "alpha" }); // a client-mode peer with no record is fine
+    const C = fakePi({ cwd: "/w/hub", flag: "hub" }); await C.fire("session_start");
+    expect(await authAs("hub")).toMatchObject({ type: "hello", name: "alpha" }); // a live node's name is fine
+    await C.fire("session_shutdown");
     await B.fire("session_shutdown");
   });
 
@@ -439,11 +442,11 @@ describe("extension entry (node.ts) with a fake pi", () => {
     const B = fakePi({ cwd: "/w/alpha", sessionFile: file });
     const started = B.fire("session_start", {});
     await new Promise((r) => setTimeout(r, 500));
-    expect(B.notices.some(([m]) => m.includes("已被 pid"))).toBe(false); // quiet while it waits
+    expect(B.notices.some(([m]) => m.includes("已被占用"))).toBe(false); // quiet while it waits
     await A.fire("session_shutdown"); // …and lets go
     await started;
     expect(B.notices.some(([m]) => m.includes("节点「alpha」在线"))).toBe(true);
-    expect(JSON.parse(readFileSync(nodePaths(home, "alpha").record, "utf8")).pid).toBe(process.pid);
+    expect(JSON.parse(readFileSync(nodePaths(home, "alpha").record, "utf8")).sessionFile).toBe(file); // the record names the session, never a pid
     await B.fire("session_shutdown");
   }, 15_000);
 

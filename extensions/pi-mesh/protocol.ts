@@ -82,7 +82,7 @@ export interface ReplyMsg { type: "reply"; id: string; text: string; status: Rep
 export interface ErrorMsg { type: "error"; code: string; id?: string; message?: string }
 export interface StatusReplyMsg {
   type: "status"; name: string; idle: boolean; busy: boolean; queue: number;
-  caps: string[]; pid: number;
+  caps: string[]; session?: string | null;
 }
 export type OutboundMsg = HelloMsg | ReceiptMsg | ReplyMsg | ErrorMsg | StatusReplyMsg;
 

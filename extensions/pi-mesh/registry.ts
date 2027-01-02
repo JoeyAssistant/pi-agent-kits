@@ -1,10 +1,12 @@
 /**
  * Node registry backed by files under `<home>/nodes/`.
  * - One JSON record per node, written atomically (tmp + rename), mode 0600, dir 0700.
- * - Liveness is checked at read time: record pid alive AND socket connectable.
- * - Stale records (dead pid) are garbage-collected on every list.
- * - A name is "taken" when its record's pid is alive — regardless of socket state — so a
- *   starting node is never shadowed by a second process with the same name.
+ * - Liveness is one thing: can the node's socket be connected to. A node listens before it writes
+ *   its record, so a record that cannot be reached belongs to a node that is gone. The record names
+ *   the session, never a pid: under one host (pi-web) every node shares a process, so a pid says
+ *   nothing about which node is alive.
+ * - Stale records (socket refused or gone) are garbage-collected on every list.
+ * - A name is "taken" when something answers on its socket.
  */
 import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { createConnection } from "node:net";
@@ -14,7 +16,8 @@ import { CAPS } from "./protocol.js";
 export interface NodeRecord {
   name: string;
   instanceId: string;
-  pid: number;
+  /** The pi session that runs this node; null before the session has a file. */
+  sessionFile: string | null;
   startedAt: string;
   sock: string;
   cwd: string;
@@ -29,31 +32,43 @@ export interface Peer {
   error?: string;
 }
 
-export function pidAlive(pid: number): boolean {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try { process.kill(pid, 0); return true; }
-  catch (e) { return (e as NodeJS.ErrnoException).code === "EPERM"; }
+export type Probe = "connected" | "refused" | "missing" | "timeout" | "error";
+
+/** Short id of a session file for display: the first 8 characters of its id, `-` without a file. */
+export function sessionLabel(sessionFile: string | null | undefined): string {
+  if (!sessionFile) return "-";
+  const base = sessionFile.split("/").pop() ?? "";
+  const id = base.replace(/\.jsonl$/i, "").split("_").pop() ?? "";
+  return id ? id.slice(0, 8) : "-";
 }
 
-/** Try to connect to a Unix socket; resolve true on connect, false on error/timeout. Never rejects. */
-export function probeSocket(sock: string, ms: number): Promise<boolean> {
+/**
+ * Try to connect to a Unix socket and say what happened. Never rejects.
+ * `refused` (nobody listening, or the path is not a socket at all) and `missing` (no such file) mean
+ * the node is gone; the others are not proof of anything and must not be used to drop a record.
+ */
+export async function probeSocket(sock: string, ms: number): Promise<Probe> {
   return new Promise((resolve) => {
     let done = false;
-    const fin = (v: boolean) => { if (!done) { done = true; resolve(v); } };
-    if (!existsSync(sock)) return fin(false);
+    const fin = (v: Probe) => { if (!done) { done = true; resolve(v); } };
+    if (!existsSync(sock)) return fin("missing");
     let s: ReturnType<typeof createConnection>;
-    try { s = createConnection(sock); } catch { return fin(false); }
-    const t = setTimeout(() => { s.destroy(); fin(false); }, ms);
-    s.on("connect", () => { clearTimeout(t); s.destroy(); fin(true); });
-    s.on("error", () => { clearTimeout(t); fin(false); });
+    try { s = createConnection(sock); } catch { return fin("error"); }
+    const t = setTimeout(() => { s.destroy(); fin("timeout"); }, ms);
+    s.on("connect", () => { clearTimeout(t); s.destroy(); fin("connected"); });
+    s.on("error", (e) => {
+      clearTimeout(t);
+      const code = (e as NodeJS.ErrnoException).code;
+      fin(code === "ECONNREFUSED" || code === "ENOTSOCK" ? "refused" : "error");
+    });
   });
 }
 
-export function makeRecord(input: { name: string; sock: string; cwd: string; model?: string }): NodeRecord {
+export function makeRecord(input: { name: string; sock: string; cwd: string; model?: string; sessionFile: string | null }): NodeRecord {
   return {
     name: input.name,
     instanceId: Buffer.from(crypto.getRandomValues(new Uint8Array(8))).toString("hex"),
-    pid: process.pid,
+    sessionFile: input.sessionFile,
     startedAt: new Date().toISOString(),
     sock: input.sock,
     cwd: input.cwd,
@@ -73,7 +88,7 @@ export class Registry {
     const p = this.paths(rec.name);
     ensureDir(p.dir);
     atomicWrite(p.record, JSON.stringify(rec, null, 2) + "\n", 0o600);
-    this.dbg("registry_write", { name: rec.name, pid: rec.pid });
+    this.dbg("registry_write", { name: rec.name, session: sessionLabel(rec.sessionFile) });
   }
 
   remove(name: string): void {
@@ -87,49 +102,60 @@ export class Registry {
     try { return this.decode(readFileSync(p, "utf8")); } catch { return undefined; }
   }
 
-  readAll(): NodeRecord[] {
+  private files(): string[] {
     const dir = nodePaths(this.home, "_").dir;
     if (!existsSync(dir)) return [];
+    return readdirSync(dir).filter((f) => f.endsWith(".json")).map((f) => `${dir}/${f}`);
+  }
+
+  readAll(): NodeRecord[] {
     const out: NodeRecord[] = [];
-    for (const f of readdirSync(dir)) {
-      if (!f.endsWith(".json")) continue;
-      try { const r = this.decode(readFileSync(`${dir}/${f}`, "utf8")); if (r) out.push(r); } catch { /* skip */ }
+    for (const f of this.files()) {
+      try { const r = this.decode(readFileSync(f, "utf8")); if (r) out.push(r); } catch { /* skip */ }
     }
     return out;
   }
 
-  /** Remove records whose pid is gone. Returns removed names. */
-  gc(): string[] {
+  /**
+   * Drop records whose node is gone: the socket refuses or does not exist. A record that cannot be
+   * read at all (an older format) goes too. Returns removed names.
+   */
+  async gc(): Promise<string[]> {
     const removed: string[] = [];
-    for (const r of this.readAll()) {
-      if (r.pid === process.pid) continue;
-      if (!pidAlive(r.pid)) { this.remove(r.name); removed.push(r.name); }
+    for (const f of this.files()) {
+      let r: NodeRecord | undefined;
+      try { r = this.decode(readFileSync(f, "utf8")); } catch { r = undefined; }
+      if (!r) { try { rmSync(f, { force: true }); } catch { /* ignore */ } continue; }
+      const probe = await probeSocket(r.sock, 300);
+      if (probe === "refused" || probe === "missing") { this.remove(r.name); removed.push(r.name); }
     }
     if (removed.length) this.dbg("registry_gc", { removed });
     return removed;
   }
 
-  /** True if a live process already holds this name, or someone is already serving on its socket. */
+  /** True when something answers on this name's socket — the only proof a node is up. */
   async isNameTaken(name: string): Promise<boolean> {
     const r = this.get(name);
     if (!r) return false;
-    if (r.pid !== process.pid && pidAlive(r.pid)) return true;
-    return probeSocket(r.sock, 300);
+    return (await probeSocket(r.sock, 300)) === "connected";
   }
 
   /** List peers with online status (probed in parallel). */
   async list(exclude?: string): Promise<Peer[]> {
-    this.gc();
+    await this.gc();
     const recs = this.readAll().filter((r) => r.name !== exclude);
     return Promise.all(recs.map(async (record): Promise<Peer> => {
-      const online = await probeSocket(record.sock, 300);
-      return online ? { name: record.name, record, online: true } : { name: record.name, record, online: false, error: `pid ${record.pid} 存活但 socket 连不上（可能正在启动或刚退出）` };
+      const probe = await probeSocket(record.sock, 300);
+      if (probe === "connected") return { name: record.name, record, online: true };
+      const why = probe === "refused" || probe === "missing" ? "socket 连不上（节点已退出）" : `socket 探测${probe === "timeout" ? "超时" : "出错"}`;
+      return { name: record.name, record, online: false, error: why };
     }));
   }
 
   private decode(s: string): NodeRecord | undefined {
     const v = JSON.parse(s) as Record<string, unknown>;
-    if (typeof v.name !== "string" || typeof v.pid !== "number" || typeof v.sock !== "string") return undefined;
+    if (typeof v.name !== "string" || typeof v.sock !== "string") return undefined;
+    if (v.sessionFile !== null && typeof v.sessionFile !== "string") return undefined;
     return v as unknown as NodeRecord;
   }
 }

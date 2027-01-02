@@ -35,7 +35,7 @@ Go online as a node: `/mesh start <name>` records this session in `registrations
 
 ## 🛠️ Tools
 
-- `peer_list()` — name · online · idle/busy · queue · pid · version
+- `peer_list()` — name · online · idle/busy · queue · session · caps
 - `peer_ask(peer, text, waitSec=120)` — the peer's reply; busy → queued; on timeout returns `request_id`, the late reply arrives as `[mesh late-reply]` and is handled automatically
 - `peer_tell(peer, text)` — receipt only
 - `peer_cancel(peer, request_id)`
