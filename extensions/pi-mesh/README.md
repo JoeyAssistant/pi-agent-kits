@@ -25,7 +25,7 @@
 | **排队** | 一个节点一次只跑一个 peer run；忙则进有界 FIFO，回执带位置 `queued · 第 N 位` |
 | **安全** | 收到 peer 消息的 run 默认只保留只读工具（`read/grep/find/ls`），run 结束恢复；hop ≤ 2；每节点速率/并发上限；`auth` 行可带本节点名（可选，向后兼容），之后该连接的 `from` 必须与之一致，否则断开（`from_mismatch`）——换 `from` 绕不过限流 |
 
-协议细节见 [protocol.ts](./protocol.ts)，设计决策见 [docs/adr](./docs/adr)。
+协议细节见 [protocol.ts](./protocol.ts)。
 
 ## 📦 安装
 
