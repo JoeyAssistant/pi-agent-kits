@@ -22,6 +22,7 @@ ln -sf /path/to/pi-agent-kits/APPEND_SYSTEM.md ~/.pi/agent/APPEND_SYSTEM.md
 |---|---|---|
 | `extensions/bg/` | `bg` tool | Run long shell commands in the background. Returns at once with a task id; when the command finishes, the result is injected into the session and the agent is woken to report it. `action: start / status / kill`. |
 | `extensions/trace/` | `/trace` command | Local viewer for every LLM call, tool call, timing and token usage of a session. Recording is off by default and per pi instance: `/trace on` records this instance, subagents included (each gets its own trace, nested under its parent; in-process subagents need one settings entry). `/trace` opens the viewer — a separate process, `/trace start\|stop\|restart`; `/trace show` prints the URL. A live session's page has a message bar that sends text to that pi instance while it is idle. |
+| `extensions/pi-spawn/` | `spawn` tool | Copy the current session into a clone that comes up as a pi-mesh node with the full context; drive it afterwards with `peer_ask` / `peer_tell`. pi-web starts it through its mesh route, so the clone shows in the sidebar and can be talked to. |
 | `extensions/session-title/` | auto, `/title` | Names the session automatically after its 6th user turn, from the conversation so far, so `/resume` shows what a session is about instead of its first message. `/title` names it now; `/title <name>` sets one by hand. |
 | `skills/codebase-walkthrough/` | skill | Read an unfamiliar repo and get the user up to speed fast — core features, key techniques, main flows — driven by the user's questions. |
 | `skills/issue-report/` | skill | Record a problem worth keeping — unexpected behaviour, defect, need, improvement — in `issues/` by a fixed template; solved ones move to `issues/fixed/`. |
@@ -32,16 +33,6 @@ ln -sf /path/to/pi-agent-kits/APPEND_SYSTEM.md ~/.pi/agent/APPEND_SYSTEM.md
 | `prompts/cn.md` | `/cn` | Ask the model to think and respond in Simplified Chinese. Sent as a user message, which works where a system-prompt instruction does not. |
 | `prompts/behave.md` | `/behave` | Snap the agent back when it drifts from its rules mid-session. A fresh user message re-reads the system prompt's working principles and re-establishes them as top priority over task inertia; drifts must be named and corrected before work continues. |
 | `APPEND_SYSTEM.md` | (manual) | Appended to the default system prompt as `<addendum>`: the `<mindset>` section — standards, accountability, exploration, asking before deciding. |
-
-## Third-party packages
-
-Community extensions I use but don't maintain. A Pi package cannot pull in other Pi packages, so install them separately:
-
-```bash
-pi install npm:pi-subagents   # subagent delegation + scripted multi-agent workflows (nicobailon/pi-subagents)
-```
-
-When this list changes, install what's new, then `/reload`. Upgrade with `pi update --extensions`.
 
 ## Why the rules live in the tools
 
@@ -76,6 +67,7 @@ pi-agent-kits/
 ├── extensions/
 │   ├── bg/index.ts
 │   ├── session-title/index.ts
+│   ├── pi-spawn/          # index.ts + spawn.ts + README.md
 │   └── trace/             # index.ts (recorder), server.mjs (viewer), viewer.html, README.md
 ├── skills/
 │   ├── codebase-walkthrough/SKILL.md
