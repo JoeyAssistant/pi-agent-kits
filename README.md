@@ -23,6 +23,7 @@ ln -sf /path/to/pi-agent-kits/APPEND_SYSTEM.md ~/.pi/agent/APPEND_SYSTEM.md
 | `extensions/bg/` | `bg` tool | Run long shell commands in the background. Returns at once with a task id; when the command finishes, the result is injected into the session and the agent is woken to report it. `action: start / status / kill`. |
 | `extensions/trace/` | `/trace` command | Local viewer for every LLM call, tool call, timing and token usage of a session. Recording is off by default and per pi instance: `/trace on` records this instance, subagents included (each gets its own trace, nested under its parent; in-process subagents need one settings entry). `/trace` opens the viewer — a separate process, `/trace start\|stop\|restart`; `/trace show` prints the URL. A live session's page has a message bar that sends text to that pi instance while it is idle. |
 | `extensions/pi-spawn/` | `spawn` tool | Copy the current session into a clone that comes up as a pi-mesh node with the full context; drive it afterwards with `peer_ask` / `peer_tell`. pi-web starts it through its mesh route, so the clone shows in the sidebar and can be talked to. |
+| `extensions/pi-schedule/` | `/schedule` command | Send a session a configured message on a cron schedule — e.g. nudge a PM every hour to close a request. One schedule per session, kept in `~/.pi/agent/schedule/schedules.json` and shared with pi-web's Settings › Schedule. |
 | `skills/codebase-walkthrough/` | skill | Read an unfamiliar repo and get the user up to speed fast — core features, key techniques, main flows — driven by the user's questions. |
 | `skills/issue-report/` | skill | Record a problem worth keeping — unexpected behaviour, defect, need, improvement — in `issues/` by a fixed template; solved ones move to `issues/fixed/`. |
 | `skills/privacy-guard/` | skill | Run before anything reaches a public repo: a script check for patterns and a reading check for meaning; push only when clean. |
@@ -59,6 +60,7 @@ pi-agent-kits/
 ├── extensions/
 │   ├── bg/index.ts
 │   ├── pi-spawn/          # index.ts + spawn.ts + README.md
+│   ├── pi-schedule/       # index.ts + cron.ts + schedules.ts + README.md
 │   └── trace/             # index.ts (recorder), server.mjs (viewer), viewer.html, README.md
 ├── skills/
 │   ├── codebase-walkthrough/SKILL.md
