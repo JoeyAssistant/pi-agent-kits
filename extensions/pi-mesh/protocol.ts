@@ -10,7 +10,6 @@ export const NAME_RE = /^[a-z][a-z0-9-]{0,63}$/;
 /** Request / message ids: opaque, URL-safe, ≤ 64 chars. */
 export const ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 
-export const PROTOCOL_VERSION = 1;
 export const CAPS = ["ask", "tell", "cancel", "status"] as const;
 export const CUSTOM_TYPE = "mesh-inbound";
 
@@ -60,7 +59,7 @@ export const DEFAULT_LIMITS: Limits = {
  * cannot rotate identities to dodge the rate / in-flight limits. Optional: a client that omits it stays anonymous
  * and is limited per connection instead.
  */
-export interface AuthMsg { type: "auth"; token: string; name?: string }
+export interface AuthMsg { type: "auth"; name?: string }
 export interface AskMsg {
   type: "ask"; id: string; message_id: string; from: string; text: string;
   hop?: number; context_id?: string; timeoutMs?: number;
@@ -75,7 +74,7 @@ export type InboundMsg = AuthMsg | AskMsg | TellMsg | CancelMsg | StatusReqMsg;
 
 // ── Outbound (node → client) ────────────────────────────────────────────────
 
-export interface HelloMsg { type: "hello"; name: string; protocolVersion: number; caps: string[] }
+export interface HelloMsg { type: "hello"; name: string; caps: string[] }
 export type Disposition = "started" | "queued" | "canceled" | "handled";
 export interface ReceiptMsg { type: "receipt"; id: string; disposition: Disposition; position?: number }
 export type ReplyStatus = "completed" | "canceled" | "failed";
@@ -83,7 +82,7 @@ export interface ReplyMsg { type: "reply"; id: string; text: string; status: Rep
 export interface ErrorMsg { type: "error"; code: string; id?: string; message?: string }
 export interface StatusReplyMsg {
   type: "status"; name: string; idle: boolean; busy: boolean; queue: number;
-  protocolVersion: number; caps: string[]; pid: number;
+  caps: string[]; pid: number;
 }
 export type OutboundMsg = HelloMsg | ReceiptMsg | ReplyMsg | ErrorMsg | StatusReplyMsg;
 
@@ -101,9 +100,8 @@ export function parseInbound(raw: string, limits: Limits): ParseResult {
   if (!isObj(v)) return { ok: false, code: "protocol_error", message: "expected a JSON object" };
   switch (v.type) {
     case "auth":
-      if (!str(v.token) || !v.token) return { ok: false, code: "protocol_error", message: "auth requires token" };
       if (v.name !== undefined && !NAME_RE.test(v.name as string)) return { ok: false, code: "protocol_error", message: `auth name must match ${NAME_RE.source}` };
-      return { ok: true, msg: v.name === undefined ? { type: "auth", token: v.token } : { type: "auth", token: v.token, name: v.name as string } };
+      return { ok: true, msg: v.name === undefined ? { type: "auth" } : { type: "auth", name: v.name as string } };
     case "ask":
     case "tell": {
       if (!ID_RE.test(v.id as string) || !ID_RE.test(v.message_id as string)) return { ok: false, code: "protocol_error", message: `${v.type} id/message_id must match ${ID_RE.source}` };

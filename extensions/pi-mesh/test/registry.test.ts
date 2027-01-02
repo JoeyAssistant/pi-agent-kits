@@ -18,7 +18,7 @@ describe("Registry", () => {
     expect(existsSync(p.record)).toBe(true);
     expect(statSync(p.record).mode & 0o777).toBe(0o600);
     expect(statSync(p.dir).mode & 0o777).toBe(0o700);
-    expect(JSON.parse(readFileSync(p.record, "utf8"))).toMatchObject({ name: "alpha", pid: process.pid, protocolVersion: 1, caps: ["ask", "tell", "cancel", "status"] });
+    expect(JSON.parse(readFileSync(p.record, "utf8"))).toMatchObject({ name: "alpha", pid: process.pid, caps: ["ask", "tell", "cancel", "status"] });
     expect(rec.instanceId).toHaveLength(16);
     expect(reg.get("alpha")?.sock).toBe(p.sock);
   });

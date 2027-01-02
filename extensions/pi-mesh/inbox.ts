@@ -17,7 +17,7 @@ import { createServer, type Server, type Socket } from "node:net";
 import { chmodSync, existsSync, rmSync } from "node:fs";
 import { dirname } from "node:path";
 import { ensureDir } from "./config.js";
-import { FrameParser, CAPS, PROTOCOL_VERSION, encode, parseInbound, type Limits, type AskMsg, type TellMsg, type OutboundMsg, type ReplyStatus } from "./protocol.js";
+import { FrameParser, CAPS, encode, parseInbound, type Limits, type AskMsg, type TellMsg, type OutboundMsg, type ReplyStatus } from "./protocol.js";
 
 export interface InboxRequest {
   id: string; message_id: string; from: string; text: string; hop: number; context_id?: string; timeoutMs?: number; receivedAt: number;
@@ -41,7 +41,6 @@ export interface SettleOutcome { peerRun: boolean; text: string; aborted: boolea
 
 export interface InboxOptions {
   sock: string;
-  token: string;
   name: string;
   limits: Limits;
   controller: InboxController;
@@ -309,13 +308,12 @@ export class Inbox {
     }
     const msg = parsed.msg;
     if (!conn.authed) {
-      if (msg.type !== "auth") { this.fail(conn.sock, "unauthorized", undefined, "first message must be auth"); conn.sock.end(); return; }
-      if (msg.token !== this.o.token) { this.fail(conn.sock, "unauthorized"); conn.sock.end(); return; }
+      if (msg.type !== "auth") { this.fail(conn.sock, "handshake", undefined, "first message must be auth"); conn.sock.end(); return; }
       if (msg.name !== undefined) {
         // The name is what later `from` fields are pinned to; refuse our own name and anything the host says is not a live peer.
         if (msg.name === this.o.name || (this.o.verifyPeer && !this.o.verifyPeer(msg.name))) {
           this.o.log("auth_name_rejected", { name: msg.name });
-          this.fail(conn.sock, "unauthorized", undefined, "auth name is not an acceptable peer name");
+          this.fail(conn.sock, "handshake", undefined, "auth name is not an acceptable peer name");
           conn.sock.end();
           return;
         }
@@ -323,7 +321,7 @@ export class Inbox {
       }
       conn.authed = true;
       clearTimeout(conn.firstLineTimer);
-      this.send(conn.sock, { type: "hello", name: this.o.name, protocolVersion: PROTOCOL_VERSION, caps: [...CAPS] });
+      this.send(conn.sock, { type: "hello", name: this.o.name, caps: [...CAPS] });
       this.touchIdle(conn);
       return;
     }
@@ -366,7 +364,7 @@ export class Inbox {
   private fromMismatch(conn: Conn, msg: AskMsg | TellMsg): boolean {
     if (!conn.peer || msg.from === conn.peer) return false;
     this.o.log("from_mismatch", { id: msg.id, claimed: msg.from, authed: conn.peer });
-    this.fail(conn.sock, "unauthorized", msg.id, `from must be the authenticated name (${conn.peer})`);
+    this.fail(conn.sock, "handshake", msg.id, `from must be the name given in the auth line (${conn.peer})`);
     conn.sock.end();
     return true;
   }
@@ -442,6 +440,6 @@ export class Inbox {
 
   private onStatus(conn: Conn): void {
     const info = this.o.controller.info();
-    this.send(conn.sock, { type: "status", name: this.o.name, idle: this.idle(), busy: this.busy, queue: this.queue.length, protocolVersion: PROTOCOL_VERSION, caps: [...CAPS], pid: process.pid, ...(info.model ? { model: info.model } : {}) } as OutboundMsg);
+    this.send(conn.sock, { type: "status", name: this.o.name, idle: this.idle(), busy: this.busy, queue: this.queue.length, caps: [...CAPS], pid: process.pid, ...(info.model ? { model: info.model } : {}) } as OutboundMsg);
   }
 }

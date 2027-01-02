@@ -9,7 +9,7 @@
 import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { createConnection } from "node:net";
 import { atomicWrite, ensureDir, nodePaths } from "./config.js";
-import { CAPS, PROTOCOL_VERSION } from "./protocol.js";
+import { CAPS } from "./protocol.js";
 
 export interface NodeRecord {
   name: string;
@@ -19,7 +19,6 @@ export interface NodeRecord {
   sock: string;
   cwd: string;
   model?: string;
-  protocolVersion: number;
   caps: string[];
 }
 
@@ -59,7 +58,6 @@ export function makeRecord(input: { name: string; sock: string; cwd: string; mod
     sock: input.sock,
     cwd: input.cwd,
     model: input.model,
-    protocolVersion: PROTOCOL_VERSION,
     caps: [...CAPS],
   };
 }

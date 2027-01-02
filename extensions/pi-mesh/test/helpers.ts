@@ -1,6 +1,6 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { createConnection, type Socket } from "node:net";
-import { PROTOCOL_VERSION, type Limits } from "../protocol.js";
+import type { Limits } from "../protocol.js";
 
 export const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
@@ -41,14 +41,14 @@ export interface RawClient {
   sock: Socket;
 }
 
-export function rawClient(sockPath: string, token: string, name?: string): Promise<RawClient> {
+export function rawClient(sockPath: string, name?: string): Promise<RawClient> {
   return new Promise((resolve, reject) => {
     const sock = createConnection(sockPath);
     const lines: Record<string, any>[] = [];
     const waiters: Array<{ pred: (m: any) => boolean; resolve: (m: any) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }> = [];
     let buf = "";
     sock.on("connect", () => {
-      sock.write(JSON.stringify(name ? { type: "auth", token, name } : { type: "auth", token }) + "\n");
+      sock.write(JSON.stringify(name ? { type: "auth", name } : { type: "auth" }) + "\n");
       const c: RawClient = {
         sock, lines,
         send: (obj) => sock.write(JSON.stringify(obj) + "\n"),
@@ -78,7 +78,6 @@ export function rawClient(sockPath: string, token: string, name?: string): Promi
   });
 }
 
-export const version = PROTOCOL_VERSION;
 
 /** Poll until `pred` is true; throws after `ms`. */
 export async function waitFor(pred: () => boolean, ms = 2000): Promise<void> {

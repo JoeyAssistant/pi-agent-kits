@@ -1,12 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createServer } from "node:net";
-import { readFileSync } from "node:fs";
 import { askPeer, cancelPeer, PeerConnection, PeerDirectory, tellPeer, type PeerInfo } from "../client.js";
 import { Inbox, type InboxController, type InboxRequest, type TellRequest } from "../inbox.js";
-import { ensureToken, nodePaths } from "../config.js";
+import { nodePaths } from "../config.js";
 import { Registry, makeRecord } from "../registry.js";
 import { MeshError } from "../errors.js";
-import { cleanup, fastLimits, sleep, tmpHome, version, waitFor } from "./helpers.js";
+import { cleanup, fastLimits, sleep, tmpHome, waitFor } from "./helpers.js";
 
 class FakeController implements InboxController {
   idle = true; started: InboxRequest[] = []; tells: TellRequest[] = []; aborted = 0;
@@ -27,11 +26,10 @@ describe("client ↔ inbox integration", () => {
     home = tmpHome(); late = []; ctl = new FakeController();
     registry = new Registry(home);
     const p = nodePaths(home, "alpha");
-    const token = ensureToken(p.token);
-    inbox = new Inbox({ sock: p.sock, token, name: "alpha", limits, controller: ctl, log: () => {} });
+    inbox = new Inbox({ sock: p.sock, name: "alpha", limits, controller: ctl, log: () => {} });
     await inbox.listen();
     registry.write(makeRecord({ name: "alpha", sock: p.sock, cwd: "/fin" }));
-    dir = new PeerDirectory({ registry, limits, selfName: "hub", log: () => {}, tokenFor: (peer) => readFileSync(nodePaths(home, peer).token, "utf8").trim(), onLateReply: (peer, m) => late.push({ peer, text: m.text }) });
+    dir = new PeerDirectory({ registry, limits, selfName: "hub", log: () => {}, onLateReply: (peer, m) => late.push({ peer, text: m.text }) });
   });
   afterEach(async () => { dir.closeAll(); await inbox.close(); cleanup(home); });
 
@@ -113,13 +111,10 @@ describe("client ↔ inbox integration", () => {
     settleNow(inbox, ctl, "", true);
   });
 
-  it("askPeer: unknown peer / offline peer / wrong token fail fast with codes", async () => {
+  it("askPeer: unknown peer / offline peer fail fast with codes", async () => {
     expect(await askPeer(dir, "ghost", "x")).toMatchObject({ status: "error", code: "unknown_peer" });
     registry.write(makeRecord({ name: "offline", sock: nodePaths(home, "offline").sock, cwd: "/" }));
-    ensureToken(nodePaths(home, "offline").token);
     expect(await askPeer(dir, "offline", "x")).toMatchObject({ status: "error", code: "offline" });
-    const badDir = new PeerDirectory({ registry, limits, selfName: "hub", log: () => {}, tokenFor: () => "0".repeat(64), onLateReply: () => {} });
-    expect(await askPeer(badDir, "alpha", "x")).toMatchObject({ status: "error", code: "unauthorized" });
   });
 
   it("tellPeer: handled when idle, queued when busy; cancelPeer on running/unknown", async () => {
@@ -145,30 +140,25 @@ describe("client ↔ inbox integration", () => {
     expect(peers.find((p) => p.name === "ghost")).toMatchObject({ online: false });
   });
 
-  it("PeerConnection: version mismatch → version_unsupported; server closing mid-handshake → offline; no retry storms", async () => {
-    const srv = createServer((s) => { s.once("data", () => s.write(JSON.stringify({ type: "hello", name: "old", protocolVersion: 99, caps: [] }) + "\n")); });
-    const p1 = nodePaths(home, "v99").sock; await new Promise<void>((r) => srv.listen(p1, () => r()));
-    await expect(PeerConnection.connect(p1, "v99", "t", limits, () => {}, () => {})).rejects.toMatchObject({ code: "version_unsupported" });
-    srv.close();
-
+  it("PeerConnection: server closing mid-handshake → offline; no retry storms", async () => {
     let attempts = 0;
     const srv2 = createServer((s) => { attempts++; s.destroy(); });
     const p2 = nodePaths(home, "rude").sock; await new Promise<void>((r) => srv2.listen(p2, () => r()));
-    await expect(PeerConnection.connect(p2, "rude", "t", limits, () => {}, () => {})).rejects.toBeInstanceOf(MeshError);
+    await expect(PeerConnection.connect(p2, "rude", limits, () => {}, () => {})).rejects.toBeInstanceOf(MeshError);
     expect(attempts).toBe(1); // offline is not transient → exactly one attempt
     srv2.close();
   });
 
   it("regression (#5): the auth line carries our own node name, so the peer can pin `from` to this connection", async () => {
     const firsts: any[] = [];
-    const srv = createServer((s) => { s.once("data", (d) => { firsts.push(JSON.parse(d.toString().split("\n")[0] ?? "")); s.write(JSON.stringify({ type: "hello", name: "named", protocolVersion: version, caps: [] }) + "\n"); }); });
+    const srv = createServer((s) => { s.once("data", (d) => { firsts.push(JSON.parse(d.toString().split("\n")[0] ?? "")); s.write(JSON.stringify({ type: "hello", name: "named", caps: [] }) + "\n"); }); });
     const p = nodePaths(home, "named").sock; await new Promise<void>((r) => srv.listen(p, () => r()));
     try {
-      const named = await PeerConnection.connect(p, "named", "tok", limits, () => {}, () => {}, "hub");
-      expect(firsts[0]).toEqual({ type: "auth", token: "tok", name: "hub" });
+      const named = await PeerConnection.connect(p, "named", limits, () => {}, () => {}, "hub");
+      expect(firsts[0]).toEqual({ type: "auth", name: "hub" });
       named.close();
-      const legacy = await PeerConnection.connect(p, "named", "tok", limits, () => {}, () => {});
-      expect(firsts[1]).toEqual({ type: "auth", token: "tok" }); // no name → the peer treats us as an anonymous connection
+      const legacy = await PeerConnection.connect(p, "named", limits, () => {}, () => {});
+      expect(firsts[1]).toEqual({ type: "auth" }); // no name → the peer treats us as an anonymous connection
       legacy.close();
     } finally { srv.close(); }
   });
@@ -184,7 +174,6 @@ describe("client ↔ inbox integration", () => {
     const events: string[] = [];
     const bad = new PeerDirectory({
       registry, limits, selfName: "hub", log: (ev) => events.push(ev),
-      tokenFor: (peer) => readFileSync(nodePaths(home, peer).token, "utf8").trim(),
       onLateReply: () => { throw new Error("assertActive: extension is no longer active"); },
     });
     const p = askPeer(bad, "alpha", "slow", { waitMs: 100 });

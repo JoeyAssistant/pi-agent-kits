@@ -5,7 +5,7 @@
 
 export type ErrorCode =
   | "protocol_error" | "text_too_long" | "line_too_long" | "first_line_timeout" | "idle_timeout"
-  | "unauthorized" | "unknown_peer" | "offline" | "version_unsupported"
+  | "handshake" | "unknown_peer" | "offline"
   | "timeout" | "queue_full" | "rate_limited" | "duplicate" | "hop_limit_exceeded"
   | "too_many_inflight" | "overloaded" | "not_found" | "session_replaced" | "aborted"
   | "internal";
@@ -25,7 +25,7 @@ export function socketErrorCode(e: NodeJS.ErrnoException): ErrorCode {
   switch (e.code) {
     case "ECONNREFUSED": case "ENOENT": case "EHOSTUNREACH": case "ENETUNREACH": return "offline";
     case "ETIMEDOUT": return "timeout";
-    case "EACCES": case "EPERM": return "unauthorized";
+    case "EACCES": case "EPERM": return "offline";
     case "EPIPE": case "ECONNRESET": case "ECONNABORTED": case "EAGAIN": return "internal";
     default: return "internal";
   }
@@ -41,8 +41,7 @@ export function hintFor(code: ErrorCode, peer?: string): string {
   switch (code) {
     case "offline": return `${p} 不在线（进程未运行或已退出）。节点重启后自动回归；用 /mesh status 查看在线节点。`;
     case "unknown_peer": return `找不到名为 ${p} 的节点。用 /mesh status 查看已注册的节点，或检查名字拼写。`;
-    case "unauthorized": return `鉴权失败：${p} 的 token 与本机记录不一致。在 ${p} 的终端执行 /mesh stop 后 /mesh start 重新生成。`;
-    case "version_unsupported": return `协议版本不兼容：${p} 运行的是旧版 pi-mesh。请两边升级到同一版本。`;
+    case "handshake": return `握手失败：${p} 拒绝了连接——首行必须是 auth，或报的名字不被接受。两边都执行 /mesh start 后重试。`;
     case "queue_full": return `${p} 的排队已满，稍后重试，或改用 peer_tell 不等回复。`;
     case "rate_limited": return `对 ${p} 发送过于频繁，稍后再试。`;
     case "timeout": return `等待 ${p} 超时。请求仍在对方排队，晚到的回复会以 [mesh late-reply] 自动处理；可用 request_id 调 peer_cancel。`;

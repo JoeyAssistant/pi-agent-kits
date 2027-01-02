@@ -68,7 +68,6 @@ const run = async (pi: ReturnType<typeof fakePi>, tool: string, args: Record<str
 };
 const textOf = (r: { content: Array<{ type: string; text: string }> }) => r.content.map((c) => c.text).join("\n");
 const assistant = (text: string) => ({ role: "assistant", content: [{ type: "text", text }] });
-const tokenOf = (home: string, name: string) => readFileSync(nodePaths(home, name).token, "utf8").trim();
 
 describe("extension entry (node.ts) with a fake pi", () => {
   let home!: string;
@@ -92,7 +91,7 @@ describe("extension entry (node.ts) with a fake pi", () => {
     await B.fire("session_start");
     const p = nodePaths(home, "alpha");
     expect(existsSync(p.record)).toBe(true);
-    const c = await rawClient(p.sock, (await import("node:fs")).readFileSync(p.token, "utf8").trim());
+    const c = await rawClient(p.sock);
     c.send({ type: "status" });
     expect(await c.next((m) => m.type === "status")).toMatchObject({ name: "alpha", idle: true, pid: process.pid });
     c.close();
@@ -110,7 +109,7 @@ describe("extension entry (node.ts) with a fake pi", () => {
     expect(B.activeTools).toEqual(before);
     // peer ask arrives
     const p = nodePaths(home, "alpha");
-    const c = await rawClient(p.sock, (await import("node:fs")).readFileSync(p.token, "utf8").trim());
+    const c = await rawClient(p.sock);
     c.send({ type: "ask", id: "a1", message_id: "a1", from: "hub", text: "余额？" });
     expect(await c.next((m) => m.type === "receipt")).toMatchObject({ disposition: "started" });
     expect(B.sent).toHaveLength(1);
@@ -144,7 +143,7 @@ describe("extension entry (node.ts) with a fake pi", () => {
     const B = fakePi({ cwd: "/w/fin", flag: "fin" });
     await B.fire("session_start");
     const p = nodePaths(home, "fin");
-    const c = await rawClient(p.sock, (await import("node:fs")).readFileSync(p.token, "utf8").trim());
+    const c = await rawClient(p.sock);
     c.send({ type: "ask", id: "a1", message_id: "a1", from: "hub", text: "x" });
     await c.next((m) => m.type === "receipt");
     await B.fire("before_agent_start", { messageType: "custom", message: B.sent[0]!.msg, systemPrompt: "S", systemPromptOptions: { sections: {} } }); // the ask run begins
@@ -160,7 +159,7 @@ describe("extension entry (node.ts) with a fake pi", () => {
     const B = fakePi({ cwd: "/w/fin", flag: "fin" });
     await B.fire("session_start");
     const p = nodePaths(home, "fin");
-    const c = await rawClient(p.sock, (await import("node:fs")).readFileSync(p.token, "utf8").trim());
+    const c = await rawClient(p.sock);
     c.send({ type: "ask", id: "a1", message_id: "a1", from: "hub", text: "x" });
     await c.next((m) => m.type === "receipt");
     await B.fire("session_shutdown");
@@ -178,7 +177,7 @@ describe("extension entry (node.ts) with a fake pi", () => {
     expect(B.notices.some(([m, k]) => k === "warning" && /已被/.test(m))).toBe(true);
     expect((await import("node:fs")).readFileSync(p.record, "utf8")).toBe(recordBefore); // A still owns the name
     // A's socket still serves
-    const c = await rawClient(p.sock, (await import("node:fs")).readFileSync(p.token, "utf8").trim());
+    const c = await rawClient(p.sock);
     c.send({ type: "status" });
     expect(await c.next((m) => m.type === "status")).toMatchObject({ name: "fin" });
     c.close();
@@ -271,7 +270,7 @@ describe("extension entry (node.ts) with a fake pi", () => {
     B.push({ role: "user", content: [{ type: "text", text: "上一个问题" }] });
     B.push(assistant("上一轮的答案"));
     const p = nodePaths(home, "fin");
-    const c = await rawClient(p.sock, tokenOf(home, "fin"));
+    const c = await rawClient(p.sock);
     c.send({ type: "ask", id: "a1", message_id: "a1", from: "hub", text: "这一次的问题" });
     await c.next((m) => m.type === "receipt");
     await B.settleWith(null); // first LLM call fails: error assistant message without text
@@ -377,19 +376,18 @@ describe("extension entry (node.ts) with a fake pi", () => {
     const B = fakePi({ cwd: "/w/alpha", flag: "alpha" });
     await B.fire("session_start");
     const p = nodePaths(home, "alpha");
-    const tok = tokenOf(home, "alpha");
     const authAs = async (name: string) => {
       const s = createConnection(p.sock);
       await new Promise<void>((r) => s.on("connect", () => r()));
-      s.write(JSON.stringify({ type: "auth", token: tok, name }) + "\n");
+      s.write(JSON.stringify({ type: "auth", name }) + "\n");
       const m = await new Promise<any>((r) => s.once("data", (d) => r(JSON.parse(d.toString().split("\n")[0] ?? ""))));
       s.destroy();
       return m;
     };
     // a record left behind by a process that is gone: nobody may speak for it
     writeFileSync(nodePaths(home, "ghost").record, JSON.stringify({ name: "ghost", instanceId: "x", pid: 999_999, startedAt: new Date().toISOString(), sock: nodePaths(home, "ghost").sock, cwd: "/gone", protocolVersion: 1, caps: [] }));
-    expect(await authAs("alpha")).toMatchObject({ type: "error", code: "unauthorized" }); // its own name
-    expect(await authAs("ghost")).toMatchObject({ type: "error", code: "unauthorized" }); // a dead node's name
+    expect(await authAs("alpha")).toMatchObject({ type: "error", code: "handshake" }); // its own name
+    expect(await authAs("ghost")).toMatchObject({ type: "error", code: "handshake" }); // a dead node's name
     expect(await authAs("hub")).toMatchObject({ type: "hello", name: "alpha" }); // a client-mode peer with no record is fine
     await B.fire("session_shutdown");
   });

@@ -11,14 +11,15 @@
  * Every outbound promise is caught; a peer's failure can never take this process down.
  */
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { readFileSync } from "node:fs";
+import { rmSync } from "node:fs";
+import { join } from "node:path";
 import { Type } from "typebox";
 import { askPeer, cancelPeer, PeerDirectory, tellPeer, type AskResult, type PeerInfo } from "./client.js";
-import { allowedTools, ensureDir, ensureToken, nameFromCwd, nodePaths, PEER_SECTION, peerSystemPrompt, resolveConfig, resolveHome } from "./config.js";
+import { allowedTools, ensureDir, nameFromCwd, nodePaths, PEER_SECTION, peerSystemPrompt, resolveConfig, resolveHome } from "./config.js";
 import { hintFor, MeshError, type ErrorCode } from "./errors.js";
 import { Inbox, type InboxController, type InboxRequest, type TellRequest } from "./inbox.js";
 import { MeshLogger } from "./log.js";
-import { CAPS, CUSTOM_TYPE, PROTOCOL_VERSION } from "./protocol.js";
+import { CAPS, CUSTOM_TYPE } from "./protocol.js";
 import { makeRecord, pidAlive, Registry } from "./registry.js";
 import { pruneRegistrations, registrationFor, removeRegistration, setRegistration } from "./registrations.js";
 
@@ -171,9 +172,10 @@ export function registerMesh(pi: ExtensionAPI): void {
       ev("start_refused", { name, holder: holder?.pid });
       return false;
     }
-    const token = ensureToken(paths.token);
+    // A node started before tokens were dropped left a token file beside its socket; nothing reads it now.
+    try { rmSync(join(paths.dir, `${name}.token`), { force: true }); } catch { /* best effort */ }
     const inbox = new Inbox({
-      sock: paths.sock, token, name, limits: cfg.limits, log: ev, controller: controller(),
+      sock: paths.sock, name, limits: cfg.limits, log: ev, controller: controller(),
       // A name claimed at auth is what the inbox pins `from` to: never this node's own, never a record whose process is gone.
       verifyPeer: (n) => n !== name && !(st.registry?.get(n) && !pidAlive(st.registry.get(n)!.pid)),
     });
@@ -220,7 +222,6 @@ export function registerMesh(pi: ExtensionAPI): void {
     st.registry = new Registry(cfg.home, (name, data) => st.log.dbg(name, data));
     st.dir = new PeerDirectory({
       registry: st.registry, limits: cfg.limits, selfName: cfg.name, log: ev,
-      tokenFor: (peer) => readToken(nodePaths(cfg.home, peer).token),
       // Runs inside a socket "data" callback; PeerConnection.route() contains a throw from pi.sendMessage (assertActive after /reload).
       onParkedLost: (peer, id, reason) => {
         ev("parked_lost", { peer, id, reason });
@@ -300,7 +301,7 @@ export function registerMesh(pi: ExtensionAPI): void {
       if (!p.online) return `  ${p.name}  离线  ${p.error ?? ""}`;
       const s = p.status;
       const busy = s ? (s.idle ? "空闲" : (s.queue ? `忙碌 · 排队 ${s.queue}` : "忙碌")) : "?";
-      return `  ${p.name}  在线  ${busy}  pid ${p.record.pid}  v${s?.protocolVersion ?? p.record.protocolVersion}  caps ${(s?.caps ?? p.record.caps).join("/")}${p.record.cwd ? `  ${p.record.cwd}` : ""}`;
+      return `  ${p.name}  在线  ${busy}  pid ${p.record.pid}  caps ${(s?.caps ?? p.record.caps).join("/")}${p.record.cwd ? `  ${p.record.cwd}` : ""}`;
     });
     return `pi-mesh 节点（${peers.length}）：\n${lines.join("\n")}`;
   };
@@ -435,7 +436,7 @@ export function registerMesh(pi: ExtensionAPI): void {
             const home = cfg.home;
             const lines = [
               `pi-mesh doctor`,
-              `  版本      v${PROTOCOL_VERSION} · caps ${CAPS.join("/")}`,
+              `  能力      caps ${CAPS.join("/")}`,
               `  模式      ${st.inbox ? `节点「${st.nodeName}」` : `客户端（${cfg.name}）`}`,
               `  目录      ${home}`,
               `  socket    ${st.inbox ? nodePaths(home, st.nodeName!).sock + " (listening)" : "—（客户端模式无 socket）"}`,
@@ -458,7 +459,3 @@ export function registerMesh(pi: ExtensionAPI): void {
   });
 }
 
-function readToken(path: string): string {
-  try { return readFileSync(path, "utf8").trim(); }
-  catch { throw new MeshError("unauthorized", `读取对方 token 失败：${path}（需同用户；对方需先 /mesh start）`); }
-}

@@ -5,6 +5,8 @@ All notable changes to this project are documented here. The format is based on 
 ## [Unreleased]
 
 ### Changed (breaking)
+- **No token auth.** The `auth` handshake line carries no token and the node keeps no token file (one left by an older node is removed at its next start): a same-user process can already read everything the node can, so the token guarded nothing the 0600 socket had not. The handshake stays — it binds a connection to one name (`from_mismatch`) — and refuses anything but `auth` as the first line (`handshake` replaces the `unauthorized` error code).
+- **No protocol version check.** All nodes on a machine load the same single copy of the extension, so a steady state of mixed versions does not exist; the check only ever fired during an upgrade, and restarting the nodes is the fix. `protocolVersion` is gone from `hello`, `status` and node records; `version_unsupported` is gone.
 - **A node is a session's property.** `/mesh start <name>` records the session in `~/.pi/agent/mesh/registrations.json` (keyed by session file, 0600) and it comes up as that node by itself whenever opened again — a terminal resume, a pi-web restart. `/mesh stop` forgets it. One name belongs to one session: a second session registering a taken name is refused and told which session holds it.
 - **`mesh.enabled` / `mesh.name` in settings no longer apply.** They were a directory's switch: every session opened there would come up as the same node. `--mesh-name` stays, for one explicit process.
 

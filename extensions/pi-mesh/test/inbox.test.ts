@@ -21,39 +21,38 @@ class FakeController implements InboxController {
 }
 
 describe("Inbox", () => {
-  let home!: string; let sock!: string; let token!: string; let ctl!: FakeController; let inbox!: Inbox; let events!: string[];
+  let home!: string; let sock!: string; let ctl!: FakeController; let inbox!: Inbox; let events!: string[];
   const clients: RawClient[] = [];
   const limits = fastLimits();
 
   beforeEach(async () => {
-    home = tmpHome(); events = []; ctl = new FakeController(); token = "t".repeat(32);
+    home = tmpHome(); events = []; ctl = new FakeController();
     sock = nodePaths(home, "n").sock;
-    inbox = new Inbox({ sock, token, name: "n", limits, controller: ctl, log: (ev) => events.push(ev) });
+    inbox = new Inbox({ sock, name: "n", limits, controller: ctl, log: (ev) => events.push(ev) });
     await inbox.listen();
   });
   afterEach(async () => { for (const c of clients.splice(0)) c.close(); await inbox.close(); cleanup(home); });
 
-  const client = async (tok = token) => { const c = await rawClient(sock, tok); clients.push(c); return c; };
+  const client = async (name?: string) => { const c = await rawClient(sock, name); clients.push(c); return c; };
   const ask = (c: RawClient, id: string, from = "hub", text = "hi", extra: Record<string, unknown> = {}) => c.send({ type: "ask", id, message_id: id, from, text, ...extra });
   const tell = (c: RawClient, id: string, from = "hub", text = "note", extra: Record<string, unknown> = {}) => c.send({ type: "tell", id, message_id: id, from, text, ...extra });
   /** Simulate the host: the run finishes and the host is idle again. */
   const settle = (text: string, aborted = false, peerRun = true) => { ctl.idle = true; inbox.hostSettled({ peerRun, text, aborted }); };
 
-  it("requires auth: wrong token and non-auth first line both fail; socket is 0600", async () => {
-    await expect(rawClient(sock, "wrong")).rejects.toThrow();
+  it("requires auth: a non-auth first line fails; socket is 0600", async () => {
     const s = createConnection(sock);
     await new Promise<void>((r) => s.on("connect", () => r()));
     const got = await new Promise<any>((r) => { s.on("data", (d) => r(JSON.parse(d.toString().split("\n")[0] ?? ""))); s.write('{"type":"status"}\n'); });
-    expect(got).toMatchObject({ type: "error", code: "unauthorized" });
+    expect(got).toMatchObject({ type: "error", code: "handshake" });
     expect(existsSync(sock)).toBe(true);
     expect(statSync(sock).mode & 0o777).toBe(0o600);
     s.destroy();
   });
 
-  it("handshake: hello carries name, version and caps; status reports idle", async () => {
+  it("handshake: hello carries name and caps; status reports idle", async () => {
     const c = await client();
     c.send({ type: "status" });
-    expect(await c.next((m) => m.type === "status")).toMatchObject({ name: "n", idle: true, busy: false, queue: 0, protocolVersion: 1, model: "fake/m" });
+    expect(await c.next((m) => m.type === "status")).toMatchObject({ name: "n", idle: true, busy: false, queue: 0, model: "fake/m" });
   });
 
   it("ask when idle: receipt started, controller starts, settled → reply; inflight cleared", async () => {
@@ -185,14 +184,14 @@ describe("Inbox", () => {
   it("rate limit: buckets are per connection identity; two authenticated peers are independent", async () => {
     const ctl2 = new FakeController();
     const sock2 = nodePaths(home, "r").sock;
-    const inbox2 = new Inbox({ sock: sock2, token, name: "r", limits: fastLimits({ ratePerMin: 3, maxQueue: 10 }), controller: ctl2, log: () => {} });
+    const inbox2 = new Inbox({ sock: sock2, name: "r", limits: fastLimits({ ratePerMin: 3, maxQueue: 10 }), controller: ctl2, log: () => {} });
     await inbox2.listen();
     try {
-      const c = await rawClient(sock2, token, "x"); clients.push(c);
+      const c = await rawClient(sock2, "x"); clients.push(c);
       const seen: string[] = [];
       for (let i = 1; i <= 5; i++) { c.send({ type: "tell", id: `t${i}`, message_id: `m${i}`, from: "x", text: "n" }); const m = await c.next((x: any) => x.type === "receipt" || x.type === "error"); seen.push(m.type === "error" ? m.code : m.disposition); }
       expect(seen).toEqual(["handled", "handled", "handled", "rate_limited", "rate_limited"]);
-      const c2 = await rawClient(sock2, token, "y"); clients.push(c2); // a genuinely different peer
+      const c2 = await rawClient(sock2, "y"); clients.push(c2); // a genuinely different peer
       c2.send({ type: "tell", id: "ty", message_id: "my", from: "y", text: "n" });
       expect(await c2.next((m: any) => m.type === "receipt")).toMatchObject({ disposition: "handled" });
     } finally { await inbox2.close(); }
@@ -201,10 +200,10 @@ describe("Inbox", () => {
   it("regression (#5): rotating `from` on one connection buys nothing — same rate bucket, same in-flight cap", async () => {
     const ctl2 = new FakeController();
     const sock2 = nodePaths(home, "s").sock;
-    const inbox2 = new Inbox({ sock: sock2, token, name: "s", limits: fastLimits({ ratePerMin: 3, rateWindowMs: 300, maxQueue: 10, maxInflightPerPeer: 2 }), controller: ctl2, log: () => {} });
+    const inbox2 = new Inbox({ sock: sock2, name: "s", limits: fastLimits({ ratePerMin: 3, rateWindowMs: 300, maxQueue: 10, maxInflightPerPeer: 2 }), controller: ctl2, log: () => {} });
     await inbox2.listen();
     try {
-      const c = await rawClient(sock2, token); clients.push(c); // legacy client: no name at auth
+      const c = await rawClient(sock2); clients.push(c); // legacy client: no name at auth
       const seen: string[] = [];
       for (let i = 1; i <= 5; i++) {
         c.send({ type: "tell", id: `t${i}`, message_id: `m${i}`, from: `alias${i}`, text: "n" });
@@ -229,11 +228,11 @@ describe("Inbox", () => {
   });
 
   it("regression (#5): a connection that authenticated as `hub` cannot speak as anybody else", async () => {
-    const c = await rawClient(sock, token, "hub"); clients.push(c);
+    const c = await rawClient(sock, "hub"); clients.push(c);
     tell(c, "t1", "hub");
     expect(await c.next((m) => m.type === "receipt")).toMatchObject({ id: "t1", disposition: "handled" });
     ask(c, "a1", "delta");
-    expect(await c.next((m) => m.type === "error")).toMatchObject({ id: "a1", code: "unauthorized" });
+    expect(await c.next((m) => m.type === "error")).toMatchObject({ id: "a1", code: "handshake" });
     expect(events).toContain("from_mismatch");
     await waitFor(() => inbox.stats().conns === 0); // the impersonating connection is dropped
   });
@@ -242,20 +241,20 @@ describe("Inbox", () => {
     const authAs = async (name: string, target = sock) => {
       const s = createConnection(target);
       await new Promise<void>((r) => s.on("connect", () => r()));
-      s.write(JSON.stringify({ type: "auth", token, name }) + "\n");
+      s.write(JSON.stringify({ type: "auth", name }) + "\n");
       const m = await new Promise<any>((r) => s.once("data", (d) => r(JSON.parse(d.toString().split("\n")[0] ?? ""))));
       s.destroy();
       return m;
     };
-    expect(await authAs("n")).toMatchObject({ type: "error", code: "unauthorized" }); // "n" is this inbox
+    expect(await authAs("n")).toMatchObject({ type: "error", code: "handshake" }); // "n" is this inbox
     expect(events).toContain("auth_name_rejected");
 
     const ctl2 = new FakeController();
     const sock2 = nodePaths(home, "v").sock;
-    const inbox2 = new Inbox({ sock: sock2, token, name: "v", limits, controller: ctl2, log: () => {}, verifyPeer: (n) => n === "hub" });
+    const inbox2 = new Inbox({ sock: sock2, name: "v", limits, controller: ctl2, log: () => {}, verifyPeer: (n) => n === "hub" });
     await inbox2.listen();
     try {
-      expect(await authAs("mallory", sock2)).toMatchObject({ type: "error", code: "unauthorized" });
+      expect(await authAs("mallory", sock2)).toMatchObject({ type: "error", code: "handshake" });
       expect(await authAs("hub", sock2)).toMatchObject({ type: "hello", name: "v" });
     } finally { await inbox2.close(); }
   });
@@ -264,10 +263,10 @@ describe("Inbox", () => {
     const ctl2 = new FakeController();
     const sock2 = nodePaths(home, "g").sock;
     const lim = fastLimits({ dedupeMs: 300, rateWindowMs: 300, ratePerMin: 1000, maxQueue: 10, maxSeen: 8, maxRateKeys: 2 });
-    const inbox2 = new Inbox({ sock: sock2, token, name: "g", limits: lim, controller: ctl2, log: () => {} });
+    const inbox2 = new Inbox({ sock: sock2, name: "g", limits: lim, controller: ctl2, log: () => {} });
     await inbox2.listen();
     try {
-      const c = await rawClient(sock2, token); clients.push(c);
+      const c = await rawClient(sock2); clients.push(c);
       for (let i = 0; i < 20; i++) { c.send({ type: "tell", id: `t${i}`, message_id: `m${i}`, from: `p${i}`, text: "n" }); await c.next((m: any) => m.type === "receipt" || m.type === "error"); }
       expect(inbox2.stats().seen).toBeLessThanOrEqual(8); // hard cap, whatever the alias rotation
       expect(inbox2.stats().rateKeys).toBeLessThanOrEqual(2);
@@ -282,7 +281,7 @@ describe("Inbox", () => {
   });
 
   it("protocol robustness: garbage closes, oversize line closes, oversize text keeps the connection, half packet + CRLF ok, max conns", async () => {
-    const auth = async () => { const s = createConnection(sock); await new Promise<void>((r) => s.on("connect", () => r())); s.write(JSON.stringify({ type: "auth", token }) + "\n"); await new Promise<void>((r) => s.once("data", () => r())); return s; };
+    const auth = async () => { const s = createConnection(sock); await new Promise<void>((r) => s.on("connect", () => r())); s.write(JSON.stringify({ type: "auth" }) + "\n"); await new Promise<void>((r) => s.once("data", () => r())); return s; };
     const first = (s: any) => new Promise<any>((r) => s.once("data", (d: Buffer) => r(JSON.parse(d.toString().split("\n")[0] ?? ""))));
 
     const s = await auth();
@@ -391,7 +390,7 @@ describe("Inbox", () => {
 
   it("refuses socket paths that exceed the macOS sun_path limit", async () => {
     const deep = `${home}/${"d".repeat(60)}/${"e".repeat(60)}/x.sock`;
-    const bad = new Inbox({ sock: deep, token, name: "x", limits, controller: ctl, log: () => {} });
+    const bad = new Inbox({ sock: deep, name: "x", limits, controller: ctl, log: () => {} });
     await expect(bad.listen()).rejects.toThrow(/too long/);
   });
 });

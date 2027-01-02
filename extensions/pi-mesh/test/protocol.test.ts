@@ -33,7 +33,7 @@ describe("FrameParser", () => {
 describe("parseInbound", () => {
   const L = DEFAULT_LIMITS;
   it("accepts well-formed messages and strips nothing", () => {
-    expect(parseInbound('{"type":"auth","token":"t"}', L)).toEqual({ ok: true, msg: { type: "auth", token: "t" } });
+    expect(parseInbound('{"type":"auth"}', L)).toEqual({ ok: true, msg: { type: "auth" } });
     const ask = parseInbound('{"type":"ask","id":"a","message_id":"m","from":"x","text":"hi","hop":1,"context_id":"c","timeoutMs":5,"extra":1}', L);
     expect(ask.ok).toBe(true);
     if (ask.ok) expect(ask.msg).toEqual({ type: "ask", id: "a", message_id: "m", from: "x", text: "hi", hop: 1, context_id: "c", timeoutMs: 5 });
@@ -59,7 +59,7 @@ describe("parseInbound", () => {
     expect(parseInbound('{"type":"ask","id":"a"}', L)).toMatchObject({ ok: false });
     expect(parseInbound('{"type":"ask","id":"a","message_id":"m","from":"x","text":"hi","hop":-1}', L)).toMatchObject({ ok: false });
     expect(parseInbound('{"type":"ask","id":"a","message_id":"m","from":"x","text":"hi","timeoutMs":0}', L)).toMatchObject({ ok: false });
-    expect(parseInbound('{"type":"auth"}', L)).toMatchObject({ ok: false });
+    expect(parseInbound('{"type":"auth","name":"Bad Name"}', L)).toMatchObject({ ok: false }); // an auth line without a token is fine; a bad name is not
     expect(parseInbound('{"type":"cancel"}', L)).toMatchObject({ ok: false });
   });
 
@@ -95,7 +95,7 @@ describe("errors", () => {
     const e = new MeshError("timeout", "x", true);
     expect(e.code).toBe("timeout"); expect(e.transient).toBe(true); expect(e.message).toBe("timeout: x");
     expect(isTransientCode("internal")).toBe(true);
-    for (const c of ["offline", "unknown_peer", "unauthorized", "version_unsupported", "queue_full", "rate_limited", "timeout", "too_many_inflight", "duplicate", "hop_limit_exceeded", "session_replaced", "aborted", "internal"] as const) {
+    for (const c of ["offline", "unknown_peer", "handshake", "queue_full", "rate_limited", "timeout", "too_many_inflight", "duplicate", "hop_limit_exceeded", "session_replaced", "aborted", "internal"] as const) {
       expect(hintFor(c, "alpha").length).toBeGreaterThan(10);
     }
   });

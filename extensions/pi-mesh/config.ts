@@ -1,5 +1,5 @@
 /**
- * Configuration resolution: home directory, node name/enablement, limits, token material.
+ * Configuration resolution: home directory, node name/enablement, limits.
  * Precedence for the node switch:
  *   1. `/mesh start [name]` / `/mesh stop` (this session, right now)
  *   2. `--mesh-name <name>` CLI flag (this process only; needs no project trust)
@@ -9,7 +9,7 @@
  * under pi-web, a dozen at once — would come up as the same node. Environment variables are
  * deliberately not a switch either (subagents inherit them).
  */
-import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, mkdirSync, openSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { DEFAULT_LIMITS, NAME_RE, type Limits } from "./protocol.js";
@@ -101,30 +101,18 @@ export function resolveConfig(input: ResolveInput): MeshConfig {
   };
 }
 
-// ── Paths & token material ─────────────────────────────────────────────────
+// ── Paths ─────────────────────────────────────────────────
 
-export interface NodePaths { dir: string; record: string; sock: string; token: string; log: string }
+export interface NodePaths { dir: string; record: string; sock: string; log: string }
 
 export function nodePaths(home: string, name: string): NodePaths {
   const dir = join(home, "nodes");
-  return { dir, record: join(dir, `${name}.json`), sock: join(dir, `${name}.sock`), token: join(dir, `${name}.token`), log: join(home, "logs", `${name}.log`) };
+  return { dir, record: join(dir, `${name}.json`), sock: join(dir, `${name}.sock`), log: join(home, "logs", `${name}.log`) };
 }
 
 export function ensureDir(path: string): void {
   mkdirSync(path, { recursive: true, mode: 0o700 });
   try { chmodSync(path, 0o700); } catch { /* best effort */ }
-}
-
-/** Create the node's auth token once; later calls return the existing one. Always 0600. */
-export function ensureToken(path: string): string {
-  ensureDir(dirname(path));
-  if (existsSync(path)) {
-    const t = readFileSync(path, "utf8").trim();
-    if (t.length >= 16) { try { chmodSync(path, 0o600); } catch { /* ignore */ } return t; }
-  }
-  const token = Buffer.from(crypto.getRandomValues(new Uint8Array(24))).toString("hex");
-  atomicWrite(path, token + "\n", 0o600);
-  return token;
 }
 
 /** Write a file atomically with an explicit mode (tmp + rename in the same directory). */

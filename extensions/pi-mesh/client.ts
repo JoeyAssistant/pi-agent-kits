@@ -5,7 +5,7 @@
  * Transient socket faults are retried exactly once; everything else fails fast with a code.
  */
 import { createConnection, type Socket } from "node:net";
-import { FrameParser, PROTOCOL_VERSION, decodeOutbound, encode, randomId, type ErrorMsg, type HelloMsg, type InboundMsg, type Limits, type OutboundMsg, type ReceiptMsg, type ReplyMsg, type StatusReplyMsg } from "./protocol.js";
+import { FrameParser, decodeOutbound, encode, randomId, type ErrorMsg, type HelloMsg, type InboundMsg, type Limits, type OutboundMsg, type ReceiptMsg, type ReplyMsg, type StatusReplyMsg } from "./protocol.js";
 import { MeshError, socketErrorCode, type ErrorCode } from "./errors.js";
 import { type Registry, type NodeRecord } from "./registry.js";
 
@@ -31,19 +31,18 @@ export class PeerConnection {
     sock.on("error", () => this.onClose());
   }
 
-  /** Connect, authenticate and handshake. Retries once on transient socket errors. `selfName` is sent with the auth line so the peer can pin every later `from` to this connection. */
-  static async connect(sockPath: string, peer: string, token: string, limits: Limits, log: Log, onLate: (m: ReplyMsg) => void, selfName?: string, onReplyDelivered?: (id: string) => void): Promise<PeerConnection> {
+  /** Connect and handshake (the `auth` first line). Retries once on transient socket errors. `selfName` is sent with the auth line so the peer can pin every later `from` to this connection. */
+  static async connect(sockPath: string, peer: string, limits: Limits, log: Log, onLate: (m: ReplyMsg) => void, selfName?: string, onReplyDelivered?: (id: string) => void): Promise<PeerConnection> {
     let last: MeshError | null = null;
     for (let attempt = 0; attempt < 2; attempt++) {
       let conn: PeerConnection | null = null;
       try {
         const sock = await dial(sockPath, limits.connectMs);
         conn = new PeerConnection(sock, peer, limits, log, onLate, onReplyDelivered);
-        conn.sock.write(encode(selfName ? { type: "auth", token, name: selfName } : { type: "auth", token }));
+        conn.sock.write(encode(selfName ? { type: "auth", name: selfName } : { type: "auth" }));
         const first = await conn.wait((m) => m.type === "hello" || m.type === "error", 3000, "handshake");
         if (first.type === "error") throw new MeshError((first as ErrorMsg).code as ErrorCode, (first as ErrorMsg).message);
         const h = first as HelloMsg;
-        if (h.protocolVersion !== PROTOCOL_VERSION) throw new MeshError("version_unsupported", `${peer} speaks protocol v${h.protocolVersion}, we speak v${PROTOCOL_VERSION}`);
         log("connected", { peer, attempt });
         return conn;
       } catch (e) {
@@ -125,8 +124,6 @@ export interface PeerInfo { name: string; online: boolean; sock: string; record:
 
 export interface DirectoryOptions {
   registry: Registry;
-  /** Read the peer's token material (same user, 0600 file). Called per connection so rotation is honoured. */
-  tokenFor: (peer: string) => string;
   limits: Limits;
   selfName: string;
   log: Log;
@@ -174,7 +171,7 @@ export class PeerDirectory {
 
   async connectRecord(r: NodeRecord): Promise<PeerConnection> {
     try {
-      return await PeerConnection.connect(r.sock, r.name, this.o.tokenFor(r.name), this.o.limits, this.o.log, (m) => this.o.onLateReply(r.name, m), this.o.selfName, (id) => this.unparkById(id));
+      return await PeerConnection.connect(r.sock, r.name, this.o.limits, this.o.log, (m) => this.o.onLateReply(r.name, m), this.o.selfName, (id) => this.unparkById(id));
     }
     catch (e) { throw asMeshError(e, "offline"); }
   }
