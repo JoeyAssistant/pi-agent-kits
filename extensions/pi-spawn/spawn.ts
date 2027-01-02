@@ -2,14 +2,15 @@
  * pi-spawn — copy the current session into a clone and bring it up as a pi-mesh node.
  * Pure logic; index.ts only binds it to the pi extension API.
  *
- *   1. fork: copy the active branch of the current session into a new session file
- *      (the same SessionManager call pi-web's sidebar Fork uses); name it after the node
+ *   1. fork: copy the current session up to the last finished turn into a new session file
+ *      (the same SessionManager call pi-web's sidebar Fork uses); name it after the node and end
+ *      it on an instruction to wait for work, so the clone never picks up the parent's own turn
  *   2. online: POST /api/mesh/nodes on pi-web — it starts that session and runs
  *      `/mesh start <name>` inside it, so pi-mesh registers and listens
  *   3. fallback: without pi-web, only register the name, so the clone comes up as that
  *      node the moment someone opens it
  */
-import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { SessionManager, type SessionEntry } from "@earendil-works/pi-coding-agent";
 import { readFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { resolveHome } from "../pi-mesh/config.js";
@@ -62,16 +63,45 @@ export function sessionIdOf(sessionFile: string): string {
   return header.id;
 }
 
-/** Copy the active branch into a new session file and give the copy `name` as its session name. */
+/**
+ * Where a clone begins: the end of the last finished turn. The turn in progress is the parent's —
+ * the `spawn` call itself is a tool call with no result on disk yet — and a copy that ends there
+ * makes the clone pick the parent's work up as if it were its own. Falls back to the leaf when the
+ * branch holds nothing before the last user message.
+ */
+export function cloneLeafId(branch: SessionEntry[], leaf: string): string {
+  for (let i = branch.length - 1; i >= 0; i--) {
+    const e = branch[i];
+    if (e.type === "message" && e.message.role === "user") return e.parentId ?? leaf;
+  }
+  return leaf;
+}
+
+/** The clone's last entry: who it is, and that it waits for work over the mesh. */
+export function waitingInstruction(name: string): string {
+  return (
+    `[pi-spawn] 你是分身「${name}」，由父会话复制而来，继承了到此为止的全部上下文；父会话此后的事与你无关。` +
+    "现在只做一件事：等 mesh 送来的任务（[mesh from:…]），收到前不调用任何工具、不继续之前的工作。本条不用回复。"
+  );
+}
+
+/**
+ * Copy the branch up to the last finished turn into a new session file, name the copy `name` and
+ * end it on the waiting instruction.
+ */
 export function forkSession(sessionFile: string, leafId?: string | null, name?: string): string {
   const source = SessionManager.open(sessionFile, dirname(sessionFile));
   if (!source.getSessionFile()) throw new SpawnError(`会话文件不存在：${sessionFile}`);
   const leaf = leafId ?? source.getLeafId();
   if (!leaf) throw new SpawnError("当前会话还没有消息，没有可复制的内容；先发一条消息");
   if (!source.getEntry(leaf)) throw new SpawnError(`会话里找不到当前叶子 ${leaf}；文件可能刚被切换，重试一次`);
-  const copy = source.createBranchedSession(leaf);
+  const copy = source.createBranchedSession(cloneLeafId(source.getBranch(leaf), leaf));
   if (!copy) throw new SpawnError("复制会话失败：会话未持久化");
-  if (name) SessionManager.open(copy, dirname(copy)).appendSessionInfo(name);
+  if (name) {
+    const c = SessionManager.open(copy, dirname(copy));
+    c.appendSessionInfo(name);
+    c.appendMessage({ role: "user", content: waitingInstruction(name), timestamp: Date.now() });
+  }
   return copy;
 }
 

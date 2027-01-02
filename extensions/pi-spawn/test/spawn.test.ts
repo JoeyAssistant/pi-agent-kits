@@ -48,6 +48,25 @@ describe("forkSession", () => {
     expect(names.at(-1)).toContain('"worker-1"');
   });
 
+  it("begins at the end of the last finished turn, never on the parent's open tool call, and ends on the waiting instruction", () => {
+    const dir = tmp();
+    const sm = SessionManager.create(dir, dir);
+    sm.appendMessage({ role: "user", content: "earlier turn", timestamp: Date.now() } as never);
+    sm.appendMessage({ role: "assistant", content: "done with that", timestamp: Date.now() } as never);
+    sm.appendMessage({ role: "user", content: "the turn in progress: spawn two clones", timestamp: Date.now() } as never);
+    // The `spawn` call itself, as it sits on disk while this very tool call runs: no result yet.
+    sm.appendMessage({ role: "assistant", content: [{ type: "toolCall", id: "c1", name: "spawn", arguments: {} }], timestamp: Date.now() } as never);
+    const copy = forkSession(sm.getSessionFile()!, null, "worker-9");
+    const text = readFileSync(copy, "utf8");
+    expect(text).toContain("done with that");
+    expect(text).not.toContain("the turn in progress");
+    expect(text).not.toContain('"toolCall"');
+    const messages = text.split("\n").filter((l) => l.includes('"type":"message"')).map((l) => JSON.parse(l).message);
+    expect(messages.at(-1)).toMatchObject({ role: "user" });
+    expect(messages.at(-1).content).toContain("你是分身「worker-9」");
+    expect(messages.at(-1).content).toContain("收到前不调用任何工具");
+  });
+
   it("refuses a session without messages", () => {
     const dir = tmp();
     const sm = SessionManager.create(dir, dir);
