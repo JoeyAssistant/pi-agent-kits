@@ -229,8 +229,9 @@ export function registerMesh(pi: ExtensionAPI): void {
       },
       onLateReply: (peer, m) => {
         ev("late_reply", { peer, id: m.id });
-        pi.sendMessage({ customType: "mesh-late-reply", content: `[mesh late-reply from:${peer} request:${m.id}] ${m.text}`, display: true, details: { origin: `agent:${peer}`, requestId: m.id, kind: "late-reply" } }, { deliverAs: "nextTurn" });
-        say(st.ctx, `📩 ${peer} 的迟到回复已到达（request ${m.id.slice(0, 12)}），下一轮注入。`);
+        // followUp + triggerTurn: idle → handled now; busy → handled when the current run ends. No user message needed.
+        pi.sendMessage({ customType: "mesh-late-reply", content: `[mesh late-reply from:${peer} request:${m.id}] ${m.text}`, display: true, details: { origin: `agent:${peer}`, requestId: m.id, kind: "late-reply" } }, { deliverAs: "followUp", triggerTurn: true });
+        say(st.ctx, `📩 ${peer} 的迟到回复已到达（request ${m.id.slice(0, 12)}），将自动处理。`);
       },
     });
     ev("session_start", { mode: ctx.mode ?? "?", node: cfg.nodeEnabled, name: cfg.name, registered: st.registered });
@@ -306,7 +307,7 @@ export function registerMesh(pi: ExtensionAPI): void {
   const renderAsk = (r: AskResult): string => {
     switch (r.status) {
       case "answered": return r.text ?? "";
-      case "timeout": return `⏳ ${r.peer} 未在限定时间内回复（请求 ${r.id} 仍在对方队列）。晚到的回复会以 [mesh late-reply] 通知；可调 peer_cancel 取消。`;
+      case "timeout": return `⏳ ${r.peer} 未在限定时间内回复（请求 ${r.id} 仍在对方队列）。晚到的回复会以 [mesh late-reply] 自动处理；可调 peer_cancel 取消。`;
       case "canceled": return `已取消对 ${r.peer} 的请求 ${r.id}。`;
       default: return `❌ 向 ${r.peer} 提问失败：${r.code ?? "unknown"}${r.message ? `（${r.message}）` : ""}\n${r.code ? hintFor(r.code, r.peer) : ""}`;
     }
@@ -324,7 +325,7 @@ export function registerMesh(pi: ExtensionAPI): void {
   });
 
   pi.registerTool({
-    name: "peer_ask", label: "Mesh: 问节点", description: "向同机另一个 pi 节点提问并等待回复。忙则排队（回执含位置）；最多等 waitSec 秒；超时返回 request_id，晚到的回复会以 [mesh late-reply] 注入下一轮。回答 peer 问题时不得反问同一个 peer。",
+    name: "peer_ask", label: "Mesh: 问节点", description: "向同机另一个 pi 节点提问并等待回复。忙则排队（回执含位置）；最多等 waitSec 秒；超时返回 request_id，晚到的回复会以 [mesh late-reply] 到达并自动处理。回答 peer 问题时不得反问同一个 peer。",
     parameters: Type.Object({
       peer: Type.String({ description: "目标节点名" }),
       text: Type.String({ description: "问题或任务，纯文本；对方看不到本对话上下文，请自包含" }),

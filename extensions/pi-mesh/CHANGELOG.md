@@ -12,6 +12,9 @@ All notable changes to this project are documented here. The format is based on 
 - Under pi-web an online node reports itself alive through the host's session-liveness registry (keyed by `Symbol.for`), so it is not recycled as idle while a peer may ask it.
 - Registrations of sessions whose file is gone are dropped at the next start.
 
+### Fixed
+- A late reply (the answer to a timed-out `peer_ask`) is now handled automatically: an idle node starts a run for it, a busy node handles it when the current run ends. Previously it waited for the next user message.
+
 ## [0.1.0] - 2026-12-24
 
 ### Added

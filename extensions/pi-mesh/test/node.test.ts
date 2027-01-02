@@ -219,7 +219,7 @@ describe("extension entry (node.ts) with a fake pi", () => {
     await B.fire("session_shutdown"); await A.fire("session_shutdown");
   });
 
-  it("late reply: a timed-out ask's answer is injected as [mesh late-reply] for the next turn", async () => {
+  it("late reply: a timed-out ask's answer arrives as [mesh late-reply] and triggers a turn", async () => {
     const B = fakePi({ cwd: "/w/alpha", flag: "alpha" });
     const A = fakePi({ cwd: "/w/hub", settings: { limits: { defaultAskWaitMs: 1 } } });
     await B.fire("session_start"); await A.fire("session_start");
@@ -233,7 +233,7 @@ describe("extension entry (node.ts) with a fake pi", () => {
     const late = A.sent.find((s) => s.msg.customType === "mesh-late-reply")!;
     expect(late.msg.content).toContain("[mesh late-reply from:alpha");
     expect(late.msg.content).toContain("finally");
-    expect(late.opts).toEqual({ deliverAs: "nextTurn" });
+    expect(late.opts).toEqual({ deliverAs: "followUp", triggerTurn: true });
     expect(A.notices.some(([m]) => m.includes("迟到回复"))).toBe(true);
     await B.fire("session_shutdown"); await A.fire("session_shutdown");
   });

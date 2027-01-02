@@ -45,7 +45,7 @@ export function hintFor(code: ErrorCode, peer?: string): string {
     case "version_unsupported": return `协议版本不兼容：${p} 运行的是旧版 pi-mesh。请两边升级到同一版本。`;
     case "queue_full": return `${p} 的排队已满，稍后重试，或改用 peer_tell 不等回复。`;
     case "rate_limited": return `对 ${p} 发送过于频繁，稍后再试。`;
-    case "timeout": return `等待 ${p} 超时。请求仍在对方排队，晚到的回复会以 [mesh late-reply] 通知；可用 request_id 调 peer_cancel。`;
+    case "timeout": return `等待 ${p} 超时。请求仍在对方排队，晚到的回复会以 [mesh late-reply] 自动处理；可用 request_id 调 peer_cancel。`;
     case "too_many_inflight": return `对 ${p} 的并发请求过多，等待已有请求完成。`;
     case "duplicate": return `重复的消息 id，已忽略。`;
     case "hop_limit_exceeded": return `转发层级过深，已拒绝。`;

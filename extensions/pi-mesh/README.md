@@ -66,7 +66,7 @@ pi --mode rpc --continue -e pi-feishu-handoff --mesh-name alpha
 | 工具 | 返回 |
 |---|---|
 | `peer_list()` | 节点表：名字 · 在线 · 空闲/忙碌 · 排队 · pid · 版本 |
-| `peer_ask(peer, text, waitSec=120)` | 对方的回复文本；忙则排队；超时返回 `request_id`，晚到的回复以 `[mesh late-reply]` 注入下一轮 |
+| `peer_ask(peer, text, waitSec=120)` | 对方的回复文本；忙则排队；超时返回 `request_id`，晚到的回复以 `[mesh late-reply]` 到达后自动处理 |
 | `peer_tell(peer, text)` | `已送达 <peer>（对方空闲，已开始处理 / 对方忙碌，已排队）` |
 | `peer_cancel(peer, request_id)` | 排队中的移除，运行中的中止 |
 
@@ -109,7 +109,7 @@ pi --mode rpc --continue -e pi-feishu-handoff --mesh-name alpha
 - 一个节点一次只回答一个 ask；想并行就多开节点
 - 回复是对方 run 的最终文本；对方返回空文本按 `failed` 处理
 - macOS 的 socket 路径上限 104 字节：home 别太深、名字别太长（启动时检查并报错）
-- v0.1 不传图片；`peer_ask` 超时后对方仍会跑完，结果不丢（late-reply），但需你决定是否续用
+- v0.1 不传图片；`peer_ask` 超时后对方仍会跑完，结果不丢（late-reply 到达后空闲则立刻处理、正忙则本轮结束后处理，不需要你再发消息）
 
 ## 🧪 Testing
 
