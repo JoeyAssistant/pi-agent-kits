@@ -25,6 +25,7 @@ ln -sf /path/to/pi-agent-kits/APPEND_SYSTEM.md ~/.pi/agent/APPEND_SYSTEM.md
 | `extensions/session-title/` | auto, `/title` | Names the session automatically after its 6th user turn, from the conversation so far, so `/resume` shows what a session is about instead of its first message. `/title` names it now; `/title <name>` sets one by hand. |
 | `skills/prompt-writer/` | skill | Collaboration workflow for writing anything an LLM reads — prompts, skills, project docs. Align on topic / audience / purpose first, fix the section outline, then write section by section with self-checks; term consistency is enforced on every pass. |
 | `skills/browser/` | skill | Operate a **headed** browser on the user's behalf — discuss a UI by pointing at it, click through a flow, open pages for the user to read. Detects a desktop session, opens Chrome locally or hands the user two commands (Chrome with a debug port + reverse SSH tunnel) when the agent runs headless; `show --annotate` lets the user draw boxes on the live page. Requires `playwright-cli` and its skill. |
+| `skills/okr/` | skill | Discuss, design, break down and follow up OKRs — write O and KRs by the standard, split each KR into per-Agent sub-KRs, run the weekly check-in and the quarterly grading. Rules live in `references/`; every rule cites its source. |
 | `prompts/cn.md` | `/cn` | Ask the model to think and respond in Simplified Chinese. Sent as a user message, which works where a system-prompt instruction does not. |
 | `prompts/behave.md` | `/behave` | Snap the agent back when it drifts from its rules mid-session. A fresh user message re-reads the system prompt's working principles and re-establishes them as top priority over task inertia; drifts must be named and corrected before work continues. |
 | `APPEND_SYSTEM.md` | (manual) | Appended to the default system prompt as `<addendum>`: the `<mindset>` section — standards, accountability, exploration, asking before deciding. |
@@ -74,6 +75,7 @@ pi-agent-kits/
 │   ├── session-title/index.ts
 │   └── trace/             # index.ts (recorder), server.mjs (viewer), viewer.html, README.md
 ├── skills/
+│   ├── okr/              # SKILL.md + references/ (write / break down / follow up)
 │   └── prompt-writer/SKILL.md
 └── prompts/cn.md
 ```
